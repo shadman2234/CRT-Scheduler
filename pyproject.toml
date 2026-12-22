@@ -1,0 +1,27 @@
+[project]
+name = "crt-scheduler"
+version = "0.1.0"
+description = "Local-first desktop app for cold-recall practice with spaced repetition."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "PySide6>=6.7",
+]
+
+[project.scripts]
+crt-scheduler = "crt.main:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/crt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
