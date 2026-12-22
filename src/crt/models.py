@@ -6,7 +6,7 @@ Keep this module free of PySide6, SQLite, and FSRS imports so every layer can de
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import IntEnum, StrEnum
 
 
@@ -133,3 +133,63 @@ class DueTask:
     due_at: datetime
     last_reviewed_at: datetime | None
     fsrs_data: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewDetail:
+    """A persisted review log joined with its task type and concept domain/topic."""
+
+    id: int
+    task_id: int
+    task_type: TaskType
+    domain: str
+    topic: str
+    rating: ReviewRating
+    reviewed_at: datetime
+    duration_seconds: int
+
+
+@dataclass(frozen=True, slots=True)
+class DashboardSummary:
+    """Snapshot of active tasks, due/overdue workload, and today's completed reviews."""
+
+    total_active_tasks: int
+    src_active_count: int
+    acr_active_count: int
+    due_today_count: int
+    overdue_count: int
+    reviews_completed_today: int
+    estimated_remaining_minutes: int
+
+
+@dataclass(frozen=True, slots=True)
+class DailyReviewCount:
+    """Completed review count for one local calendar day."""
+
+    day: date
+    count: int
+
+
+@dataclass(frozen=True, slots=True)
+class TopicReviewCount:
+    """Completed review count and duration grouped by domain and topic."""
+
+    domain: str
+    topic: str
+    count: int
+    total_seconds: int
+
+
+@dataclass(frozen=True, slots=True)
+class WeeklyAnalytics:
+    """Seven-day review analytics computed from persisted review logs."""
+
+    start_date: date
+    end_date: date
+    daily_counts: tuple[DailyReviewCount, ...]
+    total_reviews: int
+    total_duration_seconds: int
+    src_reviews: int
+    acr_reviews: int
+    rating_counts: dict[ReviewRating, int]
+    topic_breakdown: tuple[TopicReviewCount, ...]

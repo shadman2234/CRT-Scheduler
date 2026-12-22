@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from crt.analytics.weekly import AnalyticsService
 from crt.services.review_service import ReviewService
 from crt.services.task_service import TaskService
 from crt.ui.analytics import AnalyticsPage
@@ -26,11 +27,13 @@ class MainWindow(QMainWindow):
         *,
         task_service: TaskService | None = None,
         review_service: ReviewService | None = None,
+        analytics_service: AnalyticsService | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._task_service = task_service
         self._review_service = review_service
+        self._analytics_service = analytics_service
 
         self.setWindowTitle("CRT Scheduler")
         self.resize(1000, 650)
@@ -42,10 +45,13 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self._page_labels: list[str] = []
 
-        self.dashboard_page = DashboardPage()
+        self.dashboard_page = DashboardPage(analytics_service=analytics_service)
         self.task_manager_page = TaskManagerPage(task_service=task_service)
-        self.review_page = ReviewPage()
-        self.analytics_page = AnalyticsPage()
+        self.review_page = ReviewPage(review_service=review_service)
+        self.analytics_page = AnalyticsPage(analytics_service=analytics_service)
+
+        self.review_page.review_completed.connect(self.dashboard_page.refresh)
+        self.review_page.review_completed.connect(self.analytics_page.refresh)
 
         self._add_page("Dashboard", self.dashboard_page)
         self._add_page("Tasks", self.task_manager_page)
@@ -53,7 +59,7 @@ class MainWindow(QMainWindow):
         self._add_page("Analytics", self.analytics_page)
 
         # Keep the sidebar selection and the visible page in sync.
-        self.sidebar.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.sidebar.currentRowChanged.connect(self._on_page_changed)
         self.sidebar.setCurrentRow(0)
 
         central = QWidget()
@@ -80,6 +86,16 @@ class MainWindow(QMainWindow):
         except ValueError:
             raise ValueError(f"Unknown page: {label!r}") from None
         self.sidebar.setCurrentRow(index)
+
+    def _on_page_changed(self, index: int) -> None:
+        self.pages.setCurrentIndex(index)
+        current = self.pages.currentWidget()
+        if current is self.review_page:
+            self.review_page.refresh_if_idle()
+        elif current is self.dashboard_page:
+            self.dashboard_page.refresh()
+        elif current is self.analytics_page:
+            self.analytics_page.refresh()
 
     def current_page(self) -> QWidget:
         return self.pages.currentWidget()

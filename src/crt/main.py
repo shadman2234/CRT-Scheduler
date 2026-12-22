@@ -7,6 +7,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QApplication
 
+from crt.analytics.weekly import AnalyticsService
 from crt.repositories.sqlite_repository import SQLiteRepository
 from crt.scheduling.fsrs_scheduler import FSRSScheduler
 from crt.services.review_service import ReviewService
@@ -24,7 +25,12 @@ def build_application_window(
     scheduler = FSRSScheduler()
     review_service = ReviewService(repository=repository, scheduler=scheduler)
     task_service = TaskService(repository=repository, review_service=review_service)
-    window = MainWindow(task_service=task_service, review_service=review_service)
+    analytics_service = AnalyticsService(repository=repository)
+    window = MainWindow(
+        task_service=task_service,
+        review_service=review_service,
+        analytics_service=analytics_service,
+    )
     return window, repository
 
 

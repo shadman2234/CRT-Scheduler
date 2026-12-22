@@ -1,15 +1,484 @@
-"""Review page: will run timed review sessions and record ratings."""
+"""Review session page: timed cold-recall workflow and FSRS grading."""
 
-from PySide6.QtWidgets import QWidget
+from __future__ import annotations
 
-from crt.ui.placeholder import PlaceholderPage
+from collections.abc import Callable
+from datetime import datetime
+from enum import StrEnum
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from crt.models import DueTask, ReviewRating, utc_now
+from crt.repositories.sqlite_repository import RepositoryError
+from crt.services.review_service import ReviewService, ReviewServiceError
 
 
-class ReviewPage(PlaceholderPage):
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(
-            "Review",
-            "Review sessions with an optional timer and Again / Hard / Good / Easy ratings "
-            "will run here.",
-            parent,
+class ReviewState(StrEnum):
+    """Explicit state machine for a single-task review session."""
+
+    EMPTY = "empty"
+    READY = "ready"
+    IN_PROGRESS = "in_progress"
+    GRADING = "grading"
+    COMPLETED = "completed"
+
+
+def format_countdown(seconds: int) -> str:
+    """Format non-negative seconds as MM:SS."""
+    clamped = max(0, seconds)
+    minutes, secs = divmod(clamped, 60)
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def format_local_datetime(dt: datetime) -> str:
+    """Convert an aware UTC datetime to local time for display."""
+    return dt.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+class ReviewPage(QWidget):
+    """Run one-task-at-a-time timed cold-recall reviews and submit FSRS ratings."""
+
+    review_completed = Signal()
+
+    def __init__(
+        self,
+        review_service: ReviewService | None = None,
+        *,
+        now_provider: Callable[[], datetime] = utc_now,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._review_service = review_service
+        self._now_provider = now_provider
+
+        self._due_tasks: list[DueTask] = []
+        self._current_index: int = 0
+        self._state: ReviewState = ReviewState.EMPTY
+        self._remaining_seconds: int = 0
+        self._elapsed_seconds: int = 0
+        self._is_paused: bool = False
+        self._is_submitting: bool = False
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._on_timer_tick)
+
+        self._build_ui()
+        self._connect_signals()
+
+        if self._review_service is not None:
+            self.refresh()
+        else:
+            self._apply_empty_state("Review service is not configured.")
+
+    # ------------------------------------------------------------------ Properties
+
+    @property
+    def state(self) -> ReviewState:
+        return self._state
+
+    @property
+    def remaining_seconds(self) -> int:
+        return self._remaining_seconds
+
+    @property
+    def elapsed_seconds(self) -> int:
+        return self._elapsed_seconds
+
+    @property
+    def is_paused(self) -> bool:
+        return self._is_paused
+
+    @property
+    def current_due_task(self) -> DueTask | None:
+        if 0 <= self._current_index < len(self._due_tasks):
+            return self._due_tasks[self._current_index]
+        return None
+
+    # ------------------------------------------------------------------ UI construction
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 20, 20, 20)
+        root.setSpacing(12)
+
+        header_row = QHBoxLayout()
+        heading = QLabel("Review")
+        heading.setObjectName("pageHeading")
+        font = heading.font()
+        font.setPointSize(font.pointSize() + 8)
+        font.setBold(True)
+        heading.setFont(font)
+        header_row.addWidget(heading)
+
+        self.queue_label = QLabel("0 due tasks")
+        self.queue_label.setObjectName("queueLabel")
+        header_row.addWidget(self.queue_label)
+        header_row.addStretch(1)
+
+        self.refresh_button = QPushButton("Refresh Queue")
+        header_row.addWidget(self.refresh_button)
+        root.addLayout(header_row)
+
+        self.status_label = QLabel("")
+        self.status_label.setObjectName("reviewStatusLabel")
+        self.status_label.setWordWrap(True)
+        root.addWidget(self.status_label)
+
+        # Task metadata & prompt
+        self.task_group = QGroupBox("Current Task")
+        task_layout = QVBoxLayout(self.task_group)
+        task_layout.setSpacing(8)
+
+        meta_row = QHBoxLayout()
+        self.task_type_label = QLabel("")
+        self.task_type_label.setObjectName("taskTypeLabel")
+        type_font = self.task_type_label.font()
+        type_font.setBold(True)
+        self.task_type_label.setFont(type_font)
+
+        self.task_title_label = QLabel("No due tasks")
+        self.task_title_label.setObjectName("taskTitleLabel")
+        title_font = self.task_title_label.font()
+        title_font.setPointSize(title_font.pointSize() + 2)
+        title_font.setBold(True)
+        self.task_title_label.setFont(title_font)
+
+        self.concept_label = QLabel("")
+        self.concept_label.setObjectName("conceptLabel")
+        self.due_info_label = QLabel("")
+        self.due_info_label.setObjectName("dueInfoLabel")
+
+        meta_row.addWidget(self.task_type_label)
+        meta_row.addWidget(self.task_title_label, stretch=1)
+        meta_row.addWidget(self.concept_label)
+        meta_row.addWidget(self.due_info_label)
+        task_layout.addLayout(meta_row)
+
+        task_layout.addWidget(QLabel("Prompt:"))
+        self.prompt_view = QPlainTextEdit()
+        self.prompt_view.setReadOnly(True)
+        self.prompt_view.setMinimumHeight(110)
+        task_layout.addWidget(self.prompt_view)
+
+        self.criteria_heading = QLabel("Success Criteria:")
+        self.criteria_view = QPlainTextEdit()
+        self.criteria_view.setReadOnly(True)
+        self.criteria_view.setMinimumHeight(90)
+        task_layout.addWidget(self.criteria_heading)
+        task_layout.addWidget(self.criteria_view)
+        root.addWidget(self.task_group, stretch=1)
+
+        # Timer controls
+        timer_group = QGroupBox("Session Timer")
+        timer_layout = QHBoxLayout(timer_group)
+        timer_layout.setSpacing(10)
+
+        self.timer_label = QLabel("00:00")
+        self.timer_label.setObjectName("timerLabel")
+        timer_font = self.timer_label.font()
+        timer_font.setPointSize(timer_font.pointSize() + 8)
+        timer_font.setBold(True)
+        self.timer_label.setFont(timer_font)
+        self.timer_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.start_button = QPushButton("Start Timer")
+        self.pause_resume_button = QPushButton("Pause")
+        self.finish_button = QPushButton("Finish Early")
+
+        timer_layout.addWidget(self.timer_label)
+        timer_layout.addStretch(1)
+        timer_layout.addWidget(self.start_button)
+        timer_layout.addWidget(self.pause_resume_button)
+        timer_layout.addWidget(self.finish_button)
+        root.addWidget(timer_group)
+
+        # Grading & completion controls
+        grading_group = QGroupBox("Grading")
+        grading_layout = QVBoxLayout(grading_group)
+        grading_layout.setSpacing(8)
+
+        feedback_row = QHBoxLayout()
+        feedback_row.addWidget(QLabel("Notes (optional):"))
+        self.feedback_input = QLineEdit()
+        self.feedback_input.setPlaceholderText("Optional reflection on recall gaps...")
+        feedback_row.addWidget(self.feedback_input, stretch=1)
+        grading_layout.addLayout(feedback_row)
+
+        rating_row = QHBoxLayout()
+        self.again_button = QPushButton("Again")
+        self.hard_button = QPushButton("Hard")
+        self.good_button = QPushButton("Good")
+        self.easy_button = QPushButton("Easy")
+        self.rating_buttons: dict[ReviewRating, QPushButton] = {
+            ReviewRating.AGAIN: self.again_button,
+            ReviewRating.HARD: self.hard_button,
+            ReviewRating.GOOD: self.good_button,
+            ReviewRating.EASY: self.easy_button,
+        }
+        for btn in self.rating_buttons.values():
+            rating_row.addWidget(btn)
+        grading_layout.addLayout(rating_row)
+
+        footer_row = QHBoxLayout()
+        self.next_review_label = QLabel("")
+        self.next_review_label.setObjectName("nextReviewLabel")
+        self.next_task_button = QPushButton("Next Task")
+        footer_row.addWidget(self.next_review_label, stretch=1)
+        footer_row.addWidget(self.next_task_button)
+        grading_layout.addLayout(footer_row)
+
+        root.addWidget(grading_group)
+
+    def _connect_signals(self) -> None:
+        self.refresh_button.clicked.connect(self.refresh)
+        self.start_button.clicked.connect(self._on_start_timer)
+        self.pause_resume_button.clicked.connect(self._on_toggle_pause)
+        self.finish_button.clicked.connect(self._on_finish_early)
+        self.next_task_button.clicked.connect(self._on_next_task)
+
+        for rating, button in self.rating_buttons.items():
+            button.clicked.connect(
+                lambda _checked=False, r=rating: self._on_submit_rating(r)
+            )
+
+    # ------------------------------------------------------------------ Queue & states
+
+    def refresh(self) -> None:
+        """Load due and overdue tasks from `ReviewService` and enter READY or EMPTY."""
+        self._timer.stop()
+        self._is_paused = False
+        self._is_submitting = False
+
+        if self._review_service is None:
+            self._apply_empty_state("Review service is not configured.")
+            return
+
+        try:
+            now = self._now_provider()
+            self._due_tasks = self._review_service.get_due_tasks(as_of=now)
+        except (RepositoryError, ReviewServiceError, ValueError) as exc:
+            self._due_tasks = []
+            self._current_index = 0
+            self._apply_empty_state(f"Could not load due tasks: {exc}", is_error=True)
+            return
+
+        self._current_index = 0
+        if not self._due_tasks:
+            self._apply_empty_state("All caught up! No tasks due right now.")
+            return
+
+        self._enter_ready_state(self._due_tasks[0])
+
+    def refresh_if_idle(self) -> None:
+        """Reload due tasks only when no active review is in progress."""
+        if self._state in (ReviewState.EMPTY, ReviewState.READY):
+            self.refresh()
+
+    def _apply_empty_state(self, message: str, *, is_error: bool = False) -> None:
+        self._timer.stop()
+        self._state = ReviewState.EMPTY
+        self._remaining_seconds = 0
+        self._elapsed_seconds = 0
+        self._is_paused = False
+        self._is_submitting = False
+
+        self.queue_label.setText("0 due tasks")
+        self.task_type_label.setText("")
+        self.task_title_label.setText("No due tasks")
+        self.concept_label.setText("")
+        self.due_info_label.setText("")
+        self.prompt_view.clear()
+        self.criteria_view.clear()
+        self.criteria_heading.setVisible(False)
+        self.criteria_view.setVisible(False)
+        self.timer_label.setText("00:00")
+        self.feedback_input.clear()
+        self.next_review_label.setText("")
+
+        self._sync_controls()
+        self._show_status(message, is_error=is_error)
+
+    def _enter_ready_state(self, due_task: DueTask) -> None:
+        self._timer.stop()
+        self._state = ReviewState.READY
+        self._remaining_seconds = due_task.task.expected_minutes * 60
+        self._elapsed_seconds = 0
+        self._is_paused = False
+        self._is_submitting = False
+
+        remaining_count = len(self._due_tasks) - self._current_index
+        self.queue_label.setText(
+            f"Task {self._current_index + 1} of {len(self._due_tasks)} "
+            f"({remaining_count} remaining)"
         )
+        self.task_type_label.setText(f"[{due_task.task.task_type.value}]")
+        self.task_title_label.setText(due_task.task.title)
+        self.concept_label.setText(
+            f"{due_task.concept.domain} / {due_task.concept.topic} — {due_task.concept.name}"
+        )
+
+        now = self._now_provider()
+        due_text = format_local_datetime(due_task.due_at)
+        if due_task.due_at < now:
+            self.due_info_label.setText(f"Overdue (due {due_text})")
+        else:
+            self.due_info_label.setText(f"Due {due_text}")
+
+        self.prompt_view.setPlainText(due_task.task.prompt)
+        self.criteria_view.setPlainText(due_task.task.success_criteria)
+        self.criteria_heading.setVisible(False)
+        self.criteria_view.setVisible(False)
+
+        self.timer_label.setText(format_countdown(self._remaining_seconds))
+        self.pause_resume_button.setText("Pause")
+        self.feedback_input.clear()
+        self.next_review_label.setText("")
+
+        self._sync_controls()
+        self._show_status("Ready. Start the timer when you begin recall.", is_error=False)
+
+    def _sync_controls(self) -> None:
+        state = self._state
+        self.refresh_button.setEnabled(
+            self._review_service is not None
+            and state in (ReviewState.EMPTY, ReviewState.READY, ReviewState.COMPLETED)
+        )
+        self.start_button.setEnabled(state == ReviewState.READY)
+        self.pause_resume_button.setEnabled(state == ReviewState.IN_PROGRESS)
+        self.finish_button.setEnabled(state == ReviewState.IN_PROGRESS)
+
+        can_grade = state == ReviewState.GRADING and not self._is_submitting
+        for button in self.rating_buttons.values():
+            button.setEnabled(can_grade)
+        self.feedback_input.setEnabled(can_grade)
+        self.next_task_button.setEnabled(state == ReviewState.COMPLETED)
+
+    def _show_status(self, message: str, *, is_error: bool) -> None:
+        self.status_label.setText(message)
+        color = "#b00020" if is_error else "#1b5e20"
+        self.status_label.setStyleSheet(f"color: {color}; font-weight: 500;")
+
+    # ------------------------------------------------------------------ Actions
+
+    def _on_start_timer(self) -> None:
+        if self._state != ReviewState.READY or self.current_due_task is None:
+            return
+        self._state = ReviewState.IN_PROGRESS
+        self._is_paused = False
+        self.pause_resume_button.setText("Pause")
+        self._timer.start()
+        self._sync_controls()
+        self._show_status("Recall in progress.", is_error=False)
+
+    def _on_toggle_pause(self) -> None:
+        if self._state != ReviewState.IN_PROGRESS:
+            return
+        if self._is_paused:
+            self._is_paused = False
+            self.pause_resume_button.setText("Pause")
+            self._timer.start()
+            self._show_status("Timer resumed.", is_error=False)
+        else:
+            self._is_paused = True
+            self._timer.stop()
+            self.pause_resume_button.setText("Resume")
+            self._show_status("Timer paused.", is_error=False)
+
+    def _on_timer_tick(self) -> None:
+        if self._state != ReviewState.IN_PROGRESS or self._is_paused:
+            return
+
+        self._elapsed_seconds += 1
+        if self._remaining_seconds > 0:
+            self._remaining_seconds -= 1
+            self.timer_label.setText(format_countdown(self._remaining_seconds))
+
+        # Never auto-submit when countdown hits 0; wait for the user to finish.
+        if self._remaining_seconds == 0:
+            self._show_status(
+                "Target time reached. Click Finish Early when ready to grade.",
+                is_error=False,
+            )
+
+    def _on_finish_early(self) -> None:
+        if self._state != ReviewState.IN_PROGRESS:
+            return
+        self._timer.stop()
+        self._is_paused = False
+        self._state = ReviewState.GRADING
+        self.criteria_heading.setVisible(True)
+        self.criteria_view.setVisible(True)
+        self._sync_controls()
+        self._show_status(
+            "Compare with success criteria and select an FSRS rating.", is_error=False
+        )
+
+    def _on_submit_rating(self, rating: ReviewRating) -> None:
+        if (
+            self._state != ReviewState.GRADING
+            or self._is_submitting
+            or self._review_service is None
+        ):
+            return
+        due_task = self.current_due_task
+        if due_task is None:
+            return
+
+        self._is_submitting = True
+        self._sync_controls()
+
+        feedback_text = self.feedback_input.text().strip() or None
+        reviewed_at = self._now_provider()
+
+        try:
+            result = self._review_service.record_review(
+                due_task.task.id,
+                rating,
+                duration_seconds=self._elapsed_seconds,
+                reviewed_at=reviewed_at,
+                feedback=feedback_text,
+            )
+        except (RepositoryError, ReviewServiceError, LookupError, ValueError) as exc:
+            self._is_submitting = False
+            self._sync_controls()
+            self._show_status(f"Could not save review: {exc}", is_error=True)
+            return
+        except Exception:
+            self._is_submitting = False
+            self._sync_controls()
+            self._show_status(
+                "An unexpected error occurred while saving the review.", is_error=True
+            )
+            return
+
+        self._is_submitting = False
+        self._state = ReviewState.COMPLETED
+        next_due_str = format_local_datetime(result.card.due_at)
+        self.next_review_label.setText(f"Next review: {next_due_str}")
+        self._sync_controls()
+        self._show_status(
+            f"Saved {rating.name.title()} rating ({self._elapsed_seconds}s elapsed).",
+            is_error=False,
+        )
+        self.review_completed.emit()
+
+    def _on_next_task(self) -> None:
+        if self._state != ReviewState.COMPLETED:
+            return
+        self._current_index += 1
+        next_task = self.current_due_task
+        if next_task is not None:
+            self._enter_ready_state(next_task)
+        else:
+            self.refresh()

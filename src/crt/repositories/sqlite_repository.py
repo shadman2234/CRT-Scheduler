@@ -17,6 +17,7 @@ from crt.models import (
     CardState,
     Concept,
     DueTask,
+    ReviewDetail,
     ReviewRating,
     ReviewRecord,
     Task,
@@ -203,6 +204,7 @@ class SQLiteRepository:
         if initialize:
             initialize_database(self._db_path)
         self._conn: sqlite3.Connection | None = None
+        self._in_transaction: bool = False
 
     @property
     def db_path(self) -> Path:
@@ -229,10 +231,25 @@ class SQLiteRepository:
         self.close()
 
     @contextmanager
+    def atomic(self) -> Iterator[None]:
+        """Run multiple repository calls inside one atomic IMMEDIATE transaction."""
+        with self._transaction():
+            yield
+
+    @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
-        """Execute a block inside an explicit IMMEDIATE SQLite transaction."""
+        """Execute a block inside an explicit IMMEDIATE SQLite transaction.
+
+        If called while already inside an outer `atomic()` transaction, reuses the
+        active transaction so errors roll back the entire batch atomically.
+        """
         conn = self._get_connection()
+        if self._in_transaction:
+            yield conn
+            return
+
         conn.execute("BEGIN IMMEDIATE;")
+        self._in_transaction = True
         try:
             yield conn
             conn.execute("COMMIT;")
@@ -242,11 +259,17 @@ class SQLiteRepository:
         except Exception:
             conn.execute("ROLLBACK;")
             raise
+        finally:
+            self._in_transaction = False
 
     @contextmanager
     def _read_transaction(self) -> Iterator[sqlite3.Connection]:
         """Execute a read query inside an explicit DEFERRED transaction."""
         conn = self._get_connection()
+        if self._in_transaction:
+            yield conn
+            return
+
         conn.execute("BEGIN;")
         try:
             yield conn
@@ -930,3 +953,57 @@ class SQLiteRepository:
         with self._read_transaction() as conn:
             rows = conn.execute(query, params).fetchall()
         return [self._row_to_review_record(row) for row in rows]
+
+    def list_review_details(
+        self,
+        *,
+        start_at: datetime | None = None,
+        end_at: datetime | None = None,
+    ) -> list[ReviewDetail]:
+        """List persisted reviews joined with task type and concept domain/topic.
+
+        `start_at` is inclusive and `end_at` is exclusive when provided.
+        """
+        clauses: list[str] = []
+        params: list[object] = []
+
+        if start_at is not None:
+            clauses.append("rl.reviewed_at >= ?")
+            params.append(format_utc_iso(ensure_utc(start_at)))
+        if end_at is not None:
+            clauses.append("rl.reviewed_at < ?")
+            params.append(format_utc_iso(ensure_utc(end_at)))
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        query = f"""
+            SELECT
+                rl.id AS review_id,
+                rl.task_id AS task_id,
+                t.task_type AS task_type,
+                c.domain AS domain,
+                c.topic AS topic,
+                rl.rating AS rating,
+                rl.reviewed_at AS reviewed_at,
+                rl.duration_seconds AS duration_seconds
+            FROM review_logs AS rl
+            JOIN tasks AS t ON t.id = rl.task_id
+            JOIN concepts AS c ON c.id = t.concept_id
+            {where_sql}
+            ORDER BY rl.reviewed_at ASC, rl.id ASC
+        """
+        with self._read_transaction() as conn:
+            rows = conn.execute(query, params).fetchall()
+
+        return [
+            ReviewDetail(
+                id=int(row["review_id"]),
+                task_id=int(row["task_id"]),
+                task_type=TaskType(str(row["task_type"])),
+                domain=str(row["domain"]),
+                topic=str(row["topic"]),
+                rating=ReviewRating(int(row["rating"])),
+                reviewed_at=parse_utc_iso(str(row["reviewed_at"])),
+                duration_seconds=int(row["duration_seconds"]),
+            )
+            for row in rows
+        ]

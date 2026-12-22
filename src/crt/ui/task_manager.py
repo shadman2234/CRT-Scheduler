@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from crt.models import Concept, Task, TaskType
 from crt.services.task_service import TaskService, TaskServiceError, TaskValidationError
+from crt.ui.bulk_import_dialog import BulkImportDialog
 
 TASK_TYPE_LABELS: dict[TaskType, str] = {
     TaskType.SRC: "SRC — Small Recall Chunk",
@@ -185,12 +187,14 @@ class TaskManagerPage(QWidget):
         self.new_task_button = QPushButton("New Task")
         self.edit_task_button = QPushButton("Edit Selected")
         self.archive_task_button = QPushButton("Archive Selected")
+        self.bulk_import_button = QPushButton("Bulk Import")
         self.edit_task_button.setEnabled(False)
         self.archive_task_button.setEnabled(False)
 
         action_row.addWidget(self.new_task_button)
         action_row.addWidget(self.edit_task_button)
         action_row.addWidget(self.archive_task_button)
+        action_row.addWidget(self.bulk_import_button)
         action_row.addStretch(1)
         layout.addLayout(action_row)
         return group
@@ -254,6 +258,7 @@ class TaskManagerPage(QWidget):
         self.new_task_button.clicked.connect(self._reset_task_form)
         self.edit_task_button.clicked.connect(self._on_edit_selected)
         self.archive_task_button.clicked.connect(self._on_archive_selected)
+        self.bulk_import_button.clicked.connect(self._on_bulk_import)
         self.save_task_button.clicked.connect(self._on_save_task)
         self.cancel_edit_button.clicked.connect(self._reset_task_form)
 
@@ -292,6 +297,7 @@ class TaskManagerPage(QWidget):
             self.type_filter,
             self.status_filter,
             self.new_task_button,
+            self.bulk_import_button,
             self.task_concept_combo,
             self.task_type_combo,
             self.task_title_input,
@@ -614,3 +620,13 @@ class TaskManagerPage(QWidget):
             self._reset_task_form()
         self._refresh_tasks_table()
         self._show_status(f"Archived task '{archived.title}'.", is_error=False)
+
+    def _on_bulk_import(self) -> None:
+        if self._task_service is None:
+            return
+        dialog = BulkImportDialog(self._task_service, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.refresh()
+            self._show_status(
+                f"Imported {len(dialog.imported_tasks)} task(s).", is_error=False
+            )

@@ -5,9 +5,11 @@ Coordinates `SQLiteRepository` and `ReviewService` without duplicating SQL or FS
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 
 from crt.models import Concept, Task, TaskType
+from crt.services.bulk_import import BulkImportRow
 from crt.repositories.sqlite_repository import (
     IntegrityConstraintError,
     NotFoundError,
@@ -178,3 +180,56 @@ class TaskService:
             raise TaskValidationError(str(exc)) from exc
         except RepositoryError as exc:
             raise TaskServiceError(str(exc)) from exc
+
+    def bulk_import_tasks(self, rows: Sequence[BulkImportRow]) -> list[Task]:
+        """Atomically import validated TSV task rows.
+
+        Reuses existing concepts matching `(domain, topic, concept)` (case-insensitive
+        after trimming), creates missing concepts, and delegates task + FSRS card creation
+        to `ReviewService.create_task()` inside a single database transaction.
+        """
+        if not rows:
+            raise TaskValidationError("No validated rows provided for import.")
+
+        created_tasks: list[Task] = []
+        try:
+            with self._repository.atomic():
+                concept_cache: dict[tuple[str, str, str], Concept] = {
+                    (
+                        concept.domain.strip().casefold(),
+                        concept.topic.strip().casefold(),
+                        concept.name.strip().casefold(),
+                    ): concept
+                    for concept in self._repository.list_concepts()
+                }
+
+                for row in rows:
+                    key = (
+                        row.domain.strip().casefold(),
+                        row.topic.strip().casefold(),
+                        row.concept.strip().casefold(),
+                    )
+                    concept = concept_cache.get(key)
+                    if concept is None:
+                        concept = self._repository.create_concept(
+                            domain=row.domain,
+                            topic=row.topic,
+                            name=row.concept,
+                        )
+                        concept_cache[key] = concept
+
+                    task = self._review_service.create_task(
+                        concept_id=concept.id,
+                        task_type=row.task_type,
+                        title=row.title,
+                        prompt=row.prompt,
+                        expected_minutes=row.expected_minutes,
+                        success_criteria=row.success_criteria,
+                    )
+                    created_tasks.append(task)
+        except (ReviewValidationError, ValidationError, ValueError, TypeError) as exc:
+            raise TaskValidationError(str(exc)) from exc
+        except (IntegrityConstraintError, RepositoryError, ReviewServiceError) as exc:
+            raise TaskServiceError(str(exc)) from exc
+
+        return created_tasks
