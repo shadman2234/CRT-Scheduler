@@ -1,0 +1,135 @@
+"""Domain models and shared types for CRT Scheduler.
+
+Keep this module free of PySide6, SQLite, and FSRS imports so every layer can depend on it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import IntEnum, StrEnum
+
+
+class TaskType(StrEnum):
+    """Supported cold-recall task formats."""
+
+    SRC = "SRC"  # Structured Recall Card
+    ACR = "ACR"  # Active Code / Concept Reconstruction
+
+
+class ReviewRating(IntEnum):
+    """Four FSRS review ratings persisted in review_logs."""
+
+    AGAIN = 1
+    HARD = 2
+    GOOD = 3
+    EASY = 4
+
+
+def utc_now() -> datetime:
+    """Return the current timezone-aware UTC timestamp."""
+    return datetime.now(UTC)
+
+
+def ensure_utc(timestamp: datetime) -> datetime:
+    """Convert an aware datetime to UTC; reject naive datetimes."""
+    if not isinstance(timestamp, datetime):
+        raise TypeError(f"Expected datetime, got {type(timestamp).__name__}")
+    if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+        raise ValueError("Timestamps must be timezone-aware (use UTC).")
+    return timestamp.astimezone(UTC)
+
+
+def format_utc_iso(timestamp: datetime) -> str:
+    """Serialize a timezone-aware datetime as canonical fixed-width UTC ISO-8601 text.
+
+    Using fixed 6-digit microseconds (`YYYY-MM-DDTHH:MM:SS.ffffff+00:00`) makes
+    lexicographical SQLite string comparisons (`due_at <= ?`) match chronological order.
+    """
+    utc_dt = ensure_utc(timestamp)
+    return utc_dt.isoformat(timespec="microseconds")
+
+
+def parse_utc_iso(raw: str) -> datetime:
+    """Parse an ISO-8601 timestamp string into a timezone-aware UTC datetime."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("Timestamp string must be non-empty.")
+    parsed = datetime.fromisoformat(raw)
+    return ensure_utc(parsed)
+
+
+@dataclass(frozen=True, slots=True)
+class Concept:
+    """A knowledge concept grouped under a domain and topic."""
+
+    id: int
+    domain: str
+    topic: str
+    name: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Task:
+    """A recall task linked to a concept."""
+
+    id: int
+    concept_id: int
+    task_type: TaskType
+    title: str
+    prompt: str
+    expected_minutes: int
+    success_criteria: str
+    is_active: bool
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class CardState:
+    """Serialized FSRS scheduling state independent of persistence identifiers."""
+
+    fsrs_data: str
+    due_at: datetime
+    last_reviewed_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class TaskCard:
+    """Persisted FSRS scheduling record associated with a task."""
+
+    task_id: int
+    fsrs_data: str
+    due_at: datetime
+    last_reviewed_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewRecord:
+    """Persisted review-history log entry for a completed task review."""
+
+    id: int
+    task_id: int
+    rating: ReviewRating
+    reviewed_at: datetime
+    duration_seconds: int
+    feedback: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewResult:
+    """Outcome of recording a completed review atomically."""
+
+    task: Task
+    card: TaskCard
+    review_log: ReviewRecord
+
+
+@dataclass(frozen=True, slots=True)
+class DueTask:
+    """An active task paired with its persisted scheduling metadata."""
+
+    task: Task
+    concept: Concept
+    due_at: datetime
+    last_reviewed_at: datetime | None
+    fsrs_data: str

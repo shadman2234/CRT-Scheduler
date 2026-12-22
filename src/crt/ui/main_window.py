@@ -1,5 +1,7 @@
 """Main window: sidebar navigation on the left, page stack on the right."""
 
+from __future__ import annotations
+
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QListWidget,
@@ -8,6 +10,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from crt.services.review_service import ReviewService
+from crt.services.task_service import TaskService
 from crt.ui.analytics import AnalyticsPage
 from crt.ui.dashboard import DashboardPage
 from crt.ui.review import ReviewPage
@@ -17,8 +21,17 @@ SIDEBAR_WIDTH = 180
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        task_service: TaskService | None = None,
+        review_service: ReviewService | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._task_service = task_service
+        self._review_service = review_service
+
         self.setWindowTitle("CRT Scheduler")
         self.resize(1000, 650)
 
@@ -29,10 +42,15 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self._page_labels: list[str] = []
 
-        self._add_page("Dashboard", DashboardPage())
-        self._add_page("Tasks", TaskManagerPage())
-        self._add_page("Review", ReviewPage())
-        self._add_page("Analytics", AnalyticsPage())
+        self.dashboard_page = DashboardPage()
+        self.task_manager_page = TaskManagerPage(task_service=task_service)
+        self.review_page = ReviewPage()
+        self.analytics_page = AnalyticsPage()
+
+        self._add_page("Dashboard", self.dashboard_page)
+        self._add_page("Tasks", self.task_manager_page)
+        self._add_page("Review", self.review_page)
+        self._add_page("Analytics", self.analytics_page)
 
         # Keep the sidebar selection and the visible page in sync.
         self.sidebar.currentRowChanged.connect(self.pages.setCurrentIndex)
