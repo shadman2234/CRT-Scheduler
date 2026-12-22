@@ -181,6 +181,17 @@ class TaskService:
         except RepositoryError as exc:
             raise TaskServiceError(str(exc)) from exc
 
+    def delete_task(self, task_id: int) -> None:
+        """Permanently delete a task, its FSRS card, and its review history."""
+        try:
+            self._repository.delete_task(task_id)
+        except NotFoundError:
+            raise
+        except ValidationError as exc:
+            raise TaskValidationError(str(exc)) from exc
+        except (IntegrityConstraintError, RepositoryError) as exc:
+            raise TaskServiceError(str(exc)) from exc
+
     def bulk_import_tasks(self, rows: Sequence[BulkImportRow]) -> list[Task]:
         """Atomically import validated TSV task rows.
 

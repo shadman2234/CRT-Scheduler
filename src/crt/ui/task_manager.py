@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
@@ -82,6 +83,10 @@ class TaskManagerPage(QWidget):
         self.status_label.setObjectName("statusLabel")
         self.status_label.setWordWrap(True)
         header_row.addWidget(self.status_label, stretch=2)
+
+        self.bulk_import_button = QPushButton("Bulk Import")
+        self.bulk_import_button.setObjectName("bulkImportButton")
+        header_row.addWidget(self.bulk_import_button)
         root_layout.addLayout(header_row)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -97,8 +102,8 @@ class TaskManagerPage(QWidget):
         layout.setContentsMargins(0, 0, 6, 0)
         layout.setSpacing(10)
 
-        layout.addWidget(self._build_concepts_group(), stretch=1)
-        layout.addWidget(self._build_tasks_list_group(), stretch=2)
+        layout.addWidget(self._build_concepts_group(), stretch=0)
+        layout.addWidget(self._build_tasks_list_group(), stretch=1)
         return left_widget
 
     def _build_concepts_group(self) -> QGroupBox:
@@ -123,16 +128,19 @@ class TaskManagerPage(QWidget):
 
         self.concepts_table = QTableWidget(0, 4)
         self.concepts_table.setHorizontalHeaderLabels(["ID", "Domain", "Topic", "Name"])
+        self.concepts_table.setColumnHidden(0, True)
         self.concepts_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.concepts_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.concepts_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.concepts_table.verticalHeader().setVisible(False)
+        self.concepts_table.verticalHeader().setDefaultSectionSize(32)
+        self.concepts_table.setMaximumHeight(175)
         header = self.concepts_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         layout.addWidget(self.concepts_table)
+        group.setMaximumHeight(260)
         return group
 
     def _build_tasks_list_group(self) -> QGroupBox:
@@ -164,37 +172,37 @@ class TaskManagerPage(QWidget):
         filter_row.addWidget(self.status_filter)
         layout.addLayout(filter_row)
 
-        self.tasks_table = QTableWidget(0, 8)
+        self.tasks_table = QTableWidget(0, 4)
         self.tasks_table.setHorizontalHeaderLabels(
-            ["ID", "Type", "Title", "Domain", "Topic", "Concept", "Minutes", "Status"]
+            ["Domain", "Topic", "Task Type", "Prompt"]
         )
         self.tasks_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tasks_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.tasks_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tasks_table.verticalHeader().setVisible(False)
+        self.tasks_table.verticalHeader().setDefaultSectionSize(36)
         header = self.tasks_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         layout.addWidget(self.tasks_table, stretch=1)
 
         action_row = QHBoxLayout()
-        self.new_task_button = QPushButton("New Task")
         self.edit_task_button = QPushButton("Edit Selected")
         self.archive_task_button = QPushButton("Archive Selected")
-        self.bulk_import_button = QPushButton("Bulk Import")
+        self.delete_task_button = QPushButton("Delete Selected")
+        self.delete_task_button.setStyleSheet(
+            "QPushButton { background-color: #c62828; color: white; border-radius: 5px; } "
+            "QPushButton:disabled { background-color: #3a3a3a; color: #888888; border-radius: 5px; }"
+        )
         self.edit_task_button.setEnabled(False)
         self.archive_task_button.setEnabled(False)
+        self.delete_task_button.setEnabled(False)
 
-        action_row.addWidget(self.new_task_button)
         action_row.addWidget(self.edit_task_button)
         action_row.addWidget(self.archive_task_button)
-        action_row.addWidget(self.bulk_import_button)
+        action_row.addWidget(self.delete_task_button)
         action_row.addStretch(1)
         layout.addLayout(action_row)
         return group
@@ -255,9 +263,9 @@ class TaskManagerPage(QWidget):
         self.tasks_table.itemSelectionChanged.connect(self._update_selection_actions)
         self.tasks_table.cellDoubleClicked.connect(lambda _r, _c: self._on_edit_selected())
 
-        self.new_task_button.clicked.connect(self._reset_task_form)
         self.edit_task_button.clicked.connect(self._on_edit_selected)
         self.archive_task_button.clicked.connect(self._on_archive_selected)
+        self.delete_task_button.clicked.connect(self._on_delete_selected)
         self.bulk_import_button.clicked.connect(self._on_bulk_import)
         self.save_task_button.clicked.connect(self._on_save_task)
         self.cancel_edit_button.clicked.connect(self._reset_task_form)
@@ -296,7 +304,6 @@ class TaskManagerPage(QWidget):
             self.topic_filter,
             self.type_filter,
             self.status_filter,
-            self.new_task_button,
             self.bulk_import_button,
             self.task_concept_combo,
             self.task_type_combo,
@@ -310,7 +317,7 @@ class TaskManagerPage(QWidget):
 
     def _show_status(self, message: str, *, is_error: bool) -> None:
         self.status_label.setText(message)
-        color = "#b00020" if is_error else "#1b5e20"
+        color = "#ef5350" if is_error else "#81c784"
         self.status_label.setStyleSheet(f"color: {color}; font-weight: 500;")
 
     def _refresh_concepts(self) -> None:
@@ -429,14 +436,10 @@ class TaskManagerPage(QWidget):
             status_text = "Active" if task.is_active else "Archived"
 
             values = [
-                str(task.id),
-                task.task_type.value,
-                task.title,
                 domain_text,
                 topic_text,
-                concept_text,
-                f"{task.expected_minutes} min",
-                status_text,
+                task.task_type.value,
+                task.prompt,
             ]
             for col_idx, text in enumerate(values):
                 item = QTableWidgetItem(text)
@@ -461,6 +464,7 @@ class TaskManagerPage(QWidget):
         task = self._tasks_by_id.get(task_id) if task_id is not None else None
         self.edit_task_button.setEnabled(task is not None)
         self.archive_task_button.setEnabled(task is not None and task.is_active)
+        self.delete_task_button.setEnabled(task is not None)
 
     # ------------------------------------------------------------------ Actions
 
@@ -620,6 +624,39 @@ class TaskManagerPage(QWidget):
             self._reset_task_form()
         self._refresh_tasks_table()
         self._show_status(f"Archived task '{archived.title}'.", is_error=False)
+
+    def _on_delete_selected(self) -> None:
+        if self._task_service is None:
+            return
+        task_id = self.selected_task_id()
+        if task_id is None:
+            return
+        task = self._tasks_by_id.get(task_id)
+        if task is None:
+            return
+
+        reply = QMessageBox.warning(
+            self,
+            "Delete Task",
+            f"Permanently delete '{task.title}'?\n\n"
+            "This also removes its FSRS scheduling card and review history.\n"
+            "Use 'Archive Selected' if you want to keep history.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            self._task_service.delete_task(task.id)
+        except (TaskValidationError, TaskServiceError, LookupError) as exc:
+            self._show_status(f"Could not delete task: {exc}", is_error=True)
+            return
+
+        if self._editing_task_id == task.id:
+            self._reset_task_form()
+        self._refresh_tasks_table()
+        self._show_status(f"Deleted task '{task.title}'.", is_error=False)
 
     def _on_bulk_import(self) -> None:
         if self._task_service is None:

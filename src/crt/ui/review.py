@@ -144,20 +144,30 @@ class ReviewPage(QWidget):
         self.task_type_label = QLabel("")
         self.task_type_label.setObjectName("taskTypeLabel")
         type_font = self.task_type_label.font()
+        type_font.setPointSize(type_font.pointSize() + 4)
         type_font.setBold(True)
         self.task_type_label.setFont(type_font)
+        self.task_type_label.setStyleSheet("color: #4dd0e1;")
 
         self.task_title_label = QLabel("No due tasks")
         self.task_title_label.setObjectName("taskTitleLabel")
         title_font = self.task_title_label.font()
-        title_font.setPointSize(title_font.pointSize() + 2)
+        title_font.setPointSize(title_font.pointSize() + 5)
         title_font.setBold(True)
         self.task_title_label.setFont(title_font)
 
         self.concept_label = QLabel("")
         self.concept_label.setObjectName("conceptLabel")
+        concept_font = self.concept_label.font()
+        concept_font.setPointSize(concept_font.pointSize() + 1)
+        self.concept_label.setFont(concept_font)
+
         self.due_info_label = QLabel("")
         self.due_info_label.setObjectName("dueInfoLabel")
+        due_font = self.due_info_label.font()
+        due_font.setPointSize(due_font.pointSize() + 1)
+        self.due_info_label.setFont(due_font)
+        self.due_info_label.setStyleSheet("color: #ffb74d;")
 
         meta_row.addWidget(self.task_type_label)
         meta_row.addWidget(self.task_title_label, stretch=1)
@@ -165,29 +175,51 @@ class ReviewPage(QWidget):
         meta_row.addWidget(self.due_info_label)
         task_layout.addLayout(meta_row)
 
-        task_layout.addWidget(QLabel("Prompt:"))
+        prompt_label = QLabel("Prompt:")
+        prompt_label_font = prompt_label.font()
+        prompt_label_font.setPointSize(prompt_label_font.pointSize() + 2)
+        prompt_label_font.setBold(True)
+        prompt_label.setFont(prompt_label_font)
+        task_layout.addWidget(prompt_label)
+
         self.prompt_view = QPlainTextEdit()
         self.prompt_view.setReadOnly(True)
-        self.prompt_view.setMinimumHeight(110)
-        task_layout.addWidget(self.prompt_view)
+        self.prompt_view.setMinimumHeight(140)
+        prompt_font = self.prompt_view.font()
+        prompt_font.setPointSize(17)
+        self.prompt_view.setFont(prompt_font)
+        self.prompt_view.setStyleSheet(
+            "QPlainTextEdit { font-size: 17pt; padding: 14px; }"
+        )
+        task_layout.addWidget(self.prompt_view, stretch=3)
 
         self.criteria_heading = QLabel("Success Criteria:")
+        criteria_label_font = self.criteria_heading.font()
+        criteria_label_font.setPointSize(criteria_label_font.pointSize() + 2)
+        criteria_label_font.setBold(True)
+        self.criteria_heading.setFont(criteria_label_font)
+
         self.criteria_view = QPlainTextEdit()
         self.criteria_view.setReadOnly(True)
-        self.criteria_view.setMinimumHeight(90)
+        self.criteria_view.setMinimumHeight(110)
+        criteria_font = self.criteria_view.font()
+        criteria_font.setPointSize(14)
+        self.criteria_view.setFont(criteria_font)
+        self.criteria_view.setStyleSheet("QPlainTextEdit { padding: 12px; }")
         task_layout.addWidget(self.criteria_heading)
-        task_layout.addWidget(self.criteria_view)
-        root.addWidget(self.task_group, stretch=1)
+        task_layout.addWidget(self.criteria_view, stretch=2)
+        root.addWidget(self.task_group, stretch=3)
 
-        # Timer controls
+        # Compact timer bar
         timer_group = QGroupBox("Session Timer")
         timer_layout = QHBoxLayout(timer_group)
+        timer_layout.setContentsMargins(14, 10, 14, 10)
         timer_layout.setSpacing(10)
 
         self.timer_label = QLabel("00:00")
         self.timer_label.setObjectName("timerLabel")
         timer_font = self.timer_label.font()
-        timer_font.setPointSize(timer_font.pointSize() + 8)
+        timer_font.setPointSize(16)
         timer_font.setBold(True)
         self.timer_label.setFont(timer_font)
         self.timer_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -195,27 +227,41 @@ class ReviewPage(QWidget):
         self.start_button = QPushButton("Start Timer")
         self.pause_resume_button = QPushButton("Pause")
         self.finish_button = QPushButton("Finish Early")
+        for timer_btn in (self.start_button, self.pause_resume_button, self.finish_button):
+            timer_btn.setStyleSheet("padding: 6px 14px; min-height: 30px;")
 
-        timer_layout.addWidget(self.timer_label)
+        timer_layout.addWidget(self.timer_label, alignment=Qt.AlignmentFlag.AlignVCenter)
+        timer_layout.addSpacing(12)
+        timer_layout.addWidget(self.start_button, alignment=Qt.AlignmentFlag.AlignVCenter)
+        timer_layout.addWidget(self.pause_resume_button, alignment=Qt.AlignmentFlag.AlignVCenter)
+        timer_layout.addWidget(self.finish_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         timer_layout.addStretch(1)
-        timer_layout.addWidget(self.start_button)
-        timer_layout.addWidget(self.pause_resume_button)
-        timer_layout.addWidget(self.finish_button)
         root.addWidget(timer_group)
 
-        # Grading & completion controls
+        # Larger, easier-to-use grading section
         grading_group = QGroupBox("Grading")
         grading_layout = QVBoxLayout(grading_group)
-        grading_layout.setSpacing(8)
+        grading_layout.setContentsMargins(16, 14, 16, 14)
+        grading_layout.setSpacing(12)
 
         feedback_row = QHBoxLayout()
-        feedback_row.addWidget(QLabel("Notes (optional):"))
+        feedback_label = QLabel("Notes (optional):")
+        feedback_label_font = feedback_label.font()
+        feedback_label_font.setPointSize(feedback_label_font.pointSize() + 1)
+        feedback_label.setFont(feedback_label_font)
+        feedback_row.addWidget(feedback_label)
+
         self.feedback_input = QLineEdit()
         self.feedback_input.setPlaceholderText("Optional reflection on recall gaps...")
+        self.feedback_input.setMinimumHeight(36)
+        feedback_font = self.feedback_input.font()
+        feedback_font.setPointSize(11)
+        self.feedback_input.setFont(feedback_font)
         feedback_row.addWidget(self.feedback_input, stretch=1)
         grading_layout.addLayout(feedback_row)
 
         rating_row = QHBoxLayout()
+        rating_row.setSpacing(12)
         self.again_button = QPushButton("Again")
         self.hard_button = QPushButton("Hard")
         self.good_button = QPushButton("Good")
@@ -226,14 +272,43 @@ class ReviewPage(QWidget):
             ReviewRating.GOOD: self.good_button,
             ReviewRating.EASY: self.easy_button,
         }
-        for btn in self.rating_buttons.values():
+        rating_colors = {
+            ReviewRating.AGAIN: "#c62828",
+            ReviewRating.HARD: "#ef6c00",
+            ReviewRating.GOOD: "#2e7d32",
+            ReviewRating.EASY: "#0277bd",
+        }
+        for rating_key, btn in self.rating_buttons.items():
+            btn.setMinimumHeight(52)
+            btn_font = btn.font()
+            btn_font.setPointSize(12)
+            btn_font.setBold(True)
+            btn.setFont(btn_font)
+            btn.setStyleSheet(
+                f"QPushButton {{ background-color: {rating_colors[rating_key]}; "
+                "color: white; border-radius: 6px; padding: 6px; }} "
+                "QPushButton:disabled { background-color: #3a3a3a; color: #888888; "
+                "border-radius: 6px; padding: 6px; }"
+            )
             rating_row.addWidget(btn)
         grading_layout.addLayout(rating_row)
 
         footer_row = QHBoxLayout()
         self.next_review_label = QLabel("")
         self.next_review_label.setObjectName("nextReviewLabel")
+        next_font = self.next_review_label.font()
+        next_font.setPointSize(11)
+        next_font.setBold(True)
+        self.next_review_label.setFont(next_font)
+
         self.next_task_button = QPushButton("Next Task")
+        self.next_task_button.setMinimumHeight(40)
+        self.next_task_button.setMinimumWidth(140)
+        next_btn_font = self.next_task_button.font()
+        next_btn_font.setPointSize(11)
+        next_btn_font.setBold(True)
+        self.next_task_button.setFont(next_btn_font)
+
         footer_row.addWidget(self.next_review_label, stretch=1)
         footer_row.addWidget(self.next_task_button)
         grading_layout.addLayout(footer_row)
@@ -366,8 +441,8 @@ class ReviewPage(QWidget):
 
     def _show_status(self, message: str, *, is_error: bool) -> None:
         self.status_label.setText(message)
-        color = "#b00020" if is_error else "#1b5e20"
-        self.status_label.setStyleSheet(f"color: {color}; font-weight: 500;")
+        color = "#ef5350" if is_error else "#81c784"
+        self.status_label.setStyleSheet(f"color: {color}; font-weight: 500; font-size: 13px;")
 
     # ------------------------------------------------------------------ Actions
 

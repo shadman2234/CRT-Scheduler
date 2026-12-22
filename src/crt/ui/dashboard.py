@@ -81,13 +81,24 @@ class DashboardPage(QWidget):
         grid = QGridLayout()
         grid.setSpacing(12)
 
-        self.total_active_value = self._add_metric_card(grid, 0, 0, "Total Active Tasks")
-        self.src_acr_value = self._add_metric_card(grid, 0, 1, "SRC / ACR Tasks")
-        self.due_today_value = self._add_metric_card(grid, 1, 0, "Due Today")
-        self.overdue_value = self._add_metric_card(grid, 1, 1, "Overdue Tasks")
-        self.completed_today_value = self._add_metric_card(grid, 2, 0, "Completed Today")
+        self.total_active_value = self._add_metric_card(
+            grid, 0, 0, "Total Active Tasks", accent="#90caf9"
+        )
+        self.src_acr_value = self._add_metric_card(
+            grid, 0, 1, "SRC / ACR Tasks", accent="#26c6da"
+        )
+        self.src_acr_value.setTextFormat(Qt.TextFormat.RichText)
+        self.due_today_value = self._add_metric_card(
+            grid, 1, 0, "Due Today", accent="#ffb74d"
+        )
+        self.overdue_value = self._add_metric_card(
+            grid, 1, 1, "Overdue Tasks", accent="#ef5350"
+        )
+        self.completed_today_value = self._add_metric_card(
+            grid, 2, 0, "Completed Today", accent="#66bb6a"
+        )
         self.remaining_time_value = self._add_metric_card(
-            grid, 2, 1, "Estimated Remaining Time"
+            grid, 2, 1, "Estimated Remaining Time", accent="#80deea"
         )
 
         root.addLayout(grid)
@@ -95,17 +106,39 @@ class DashboardPage(QWidget):
 
     @staticmethod
     def _add_metric_card(
-        grid: QGridLayout, row: int, col: int, title: str
+        grid: QGridLayout,
+        row: int,
+        col: int,
+        title: str,
+        *,
+        accent: str = "#90caf9",
     ) -> QLabel:
         box = QGroupBox(title)
+        box.setStyleSheet(
+            "QGroupBox {"
+            f"  border: 1px solid {accent};"
+            f"  border-left: 5px solid {accent};"
+            "  border-radius: 8px;"
+            "  margin-top: 10px;"
+            "  padding-top: 6px;"
+            "  font-weight: bold;"
+            "}"
+            "QGroupBox::title {"
+            "  subcontrol-origin: margin;"
+            "  left: 12px;"
+            "  padding: 0 6px;"
+            f"  color: {accent};"
+            "}"
+        )
         layout = QVBoxLayout(box)
-        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setContentsMargins(16, 16, 16, 16)
 
         value_label = QLabel("0")
         value_font = value_label.font()
-        value_font.setPointSize(value_font.pointSize() + 10)
+        value_font.setPointSize(value_font.pointSize() + 12)
         value_font.setBold(True)
         value_label.setFont(value_font)
+        value_label.setStyleSheet(f"color: {accent};")
         value_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(value_label)
 
@@ -134,7 +167,9 @@ class DashboardPage(QWidget):
     def _apply_summary(self, summary: DashboardSummary) -> None:
         self.total_active_value.setText(str(summary.total_active_tasks))
         self.src_acr_value.setText(
-            f"SRC: {summary.src_active_count}  |  ACR: {summary.acr_active_count}"
+            f'<span style="color:#26c6da;">SRC: {summary.src_active_count}</span>'
+            f'<span style="color:#888888;">&nbsp;&nbsp;|&nbsp;&nbsp;</span>'
+            f'<span style="color:#ba68c8;">ACR: {summary.acr_active_count}</span>'
         )
         self.due_today_value.setText(str(summary.due_today_count))
         self.overdue_value.setText(str(summary.overdue_count))
@@ -143,5 +178,5 @@ class DashboardPage(QWidget):
 
     def _show_status(self, message: str, *, is_error: bool) -> None:
         self.status_label.setText(message)
-        color = "#b00020" if is_error else "#555555"
+        color = "#ef5350" if is_error else "#b0bec5"
         self.status_label.setStyleSheet(f"color: {color};")

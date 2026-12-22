@@ -618,6 +618,23 @@ class SQLiteRepository:
 
         return self._row_to_task(row)
 
+    def delete_task(self, task_id: int) -> None:
+        """Permanently delete a task along with its FSRS card and review history."""
+        clean_task_id = _validate_id(task_id, "task_id")
+
+        with self._transaction() as conn:
+            existing = conn.execute(
+                "SELECT id FROM tasks WHERE id = ?",
+                (clean_task_id,),
+            ).fetchone()
+            if existing is None:
+                raise NotFoundError(f"Task {clean_task_id} does not exist.")
+
+            # Delete dependent rows first to satisfy ON DELETE RESTRICT constraints.
+            conn.execute("DELETE FROM review_logs WHERE task_id = ?", (clean_task_id,))
+            conn.execute("DELETE FROM fsrs_cards WHERE task_id = ?", (clean_task_id,))
+            conn.execute("DELETE FROM tasks WHERE id = ?", (clean_task_id,))
+
     # ------------------------------------------------------------------ Due tasks
 
     def get_due_tasks(self, as_of: datetime | None = None) -> list[DueTask]:
