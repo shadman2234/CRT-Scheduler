@@ -1,4 +1,4 @@
--- CRT Scheduler SQLite schema, version 1
+-- CRT Scheduler SQLite schema, version 2
 -- Store timestamps as UTC ISO-8601 strings, e.g. 2026-12-22T08:00:00.000000+00:00.
 -- Each connection must execute PRAGMA foreign_keys = ON.
 -- Tables are not STRICT, so integer columns also check typeof() to reject text/real values,
@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS concepts (
 
 CREATE TABLE IF NOT EXISTS tasks (
     id INTEGER PRIMARY KEY,
+    task_code TEXT NOT NULL UNIQUE CHECK (length(trim(task_code, ' ' || char(9, 10, 13))) > 0),
     concept_id INTEGER NOT NULL REFERENCES concepts(id) ON DELETE RESTRICT,
     task_type TEXT NOT NULL CHECK (task_type IN ('SRC', 'ACR')),
     title TEXT NOT NULL CHECK (length(trim(title, ' ' || char(9, 10, 13))) > 0),
@@ -51,12 +52,23 @@ CREATE TABLE IF NOT EXISTS review_logs (
     feedback TEXT
 );
 
+CREATE TABLE IF NOT EXISTS mutated_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_code TEXT NOT NULL REFERENCES tasks(task_code) ON UPDATE CASCADE ON DELETE CASCADE,
+    title TEXT NOT NULL CHECK (length(trim(title, ' ' || char(9, 10, 13))) > 0),
+    prompt TEXT NOT NULL CHECK (length(trim(prompt, ' ' || char(9, 10, 13))) > 0),
+    mutation_axis TEXT NOT NULL CHECK (length(trim(mutation_axis, ' ' || char(9, 10, 13))) > 0),
+    model_name TEXT,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_concepts_domain_topic ON concepts(domain, topic);
 CREATE INDEX IF NOT EXISTS idx_tasks_concept ON tasks(concept_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_type_active ON tasks(task_type, is_active);
 CREATE INDEX IF NOT EXISTS idx_fsrs_due ON fsrs_cards(due_at);
 CREATE INDEX IF NOT EXISTS idx_reviews_task_date ON review_logs(task_id, reviewed_at);
 CREATE INDEX IF NOT EXISTS idx_reviews_date ON review_logs(reviewed_at);
+CREATE INDEX IF NOT EXISTS idx_mutated_tasks_code ON mutated_tasks(task_code);
 
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 COMMIT;

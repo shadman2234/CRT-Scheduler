@@ -99,14 +99,14 @@ def test_initialize_database_creates_schema_and_sets_version(
     conn = open_connection(created_path)
     try:
         assert conn.execute("PRAGMA foreign_keys;").fetchone()[0] == 1
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 1
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 2
         tables = {
             row[0]
             for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
             )
         }
-        assert tables == {"concepts", "tasks", "fsrs_cards", "review_logs"}
+        assert tables == {"concepts", "tasks", "fsrs_cards", "review_logs", "mutated_tasks"}
     finally:
         conn.close()
 

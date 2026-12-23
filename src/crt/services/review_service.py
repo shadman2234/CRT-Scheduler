@@ -12,6 +12,7 @@ from datetime import datetime
 
 from crt.models import (
     DueTask,
+    MutatedTaskRecord,
     ReviewRating,
     ReviewRecord,
     ReviewResult,
@@ -129,6 +130,19 @@ def _validate_positive_id(value: int, field_name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ReviewValidationError(f"{field_name} must be a positive integer.")
     return value
+
+
+def is_eligible_for_mutation(
+    task: Task,
+    review_history: Sequence[ReviewRecord],
+) -> bool:
+    """Return True only for mature SRC tasks whose latest review rating is GOOD."""
+    if task.task_type != TaskType.SRC:
+        return False
+    if len(review_history) < 2:
+        return False
+    latest_review = review_history[-1]
+    return latest_review.rating == ReviewRating.GOOD or latest_review.rating == ReviewRating.EASY
 
 
 class ReviewService:
@@ -312,3 +326,29 @@ class ReviewService:
         if self._repository.get_task(clean_task_id) is None:
             raise NotFoundError(f"Task {clean_task_id} does not exist.")
         return self._repository.list_review_logs(task_id=clean_task_id)
+
+    def record_mutated_task(
+        self,
+        *,
+        task_code: str,
+        title: str,
+        prompt: str,
+        mutation_axis: str,
+        model_name: str | None = None,
+        created_at: datetime | None = None,
+    ) -> MutatedTaskRecord:
+        """Persist a mutated prompt variant linked to its parent task via `task_code`."""
+        return self._repository.save_mutated_task(
+            task_code=task_code,
+            title=title,
+            prompt=prompt,
+            mutation_axis=mutation_axis,
+            model_name=model_name,
+            created_at=created_at,
+        )
+
+    def list_mutated_tasks(
+        self, *, task_code: str | None = None
+    ) -> list[MutatedTaskRecord]:
+        """Return persisted mutated task variants, optionally filtered by `task_code`."""
+        return self._repository.list_mutated_tasks(task_code=task_code)

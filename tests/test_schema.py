@@ -16,7 +16,7 @@ import crt.repositories
 
 SCHEMA_PATH = Path(crt.repositories.__file__).parent / "schema.sql"
 TS = "2026-12-22T08:00:00.000000+00:00"
-EXPECTED_TABLES = {"concepts", "tasks", "fsrs_cards", "review_logs"}
+EXPECTED_TABLES = {"concepts", "tasks", "fsrs_cards", "review_logs", "mutated_tasks"}
 BLANK_VALUES = ["", "   ", "\t", "\n", " \t\r\n "]
 
 
@@ -50,7 +50,9 @@ def insert_concept(conn: sqlite3.Connection, **overrides: Any) -> int:
 
 
 def insert_task(conn: sqlite3.Connection, concept_id: int, **overrides: Any) -> int:
+    next_id = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM tasks").fetchone()[0]
     values = {
+        "task_code": f"DSA-GRAPHS-{next_id:03d}",
         "concept_id": concept_id,
         "task_type": "SRC",
         "title": "Implement BFS",
@@ -61,9 +63,9 @@ def insert_task(conn: sqlite3.Connection, concept_id: int, **overrides: Any) -> 
     }
     values.update(overrides)
     cur = conn.execute(
-        "INSERT INTO tasks (concept_id, task_type, title, prompt, expected_minutes, "
-        "success_criteria, created_at) VALUES (:concept_id, :task_type, :title, :prompt, "
-        ":expected_minutes, :success_criteria, :created_at)",
+        "INSERT INTO tasks (task_code, concept_id, task_type, title, prompt, expected_minutes, "
+        "success_criteria, created_at) VALUES (:task_code, :concept_id, :task_type, :title, "
+        ":prompt, :expected_minutes, :success_criteria, :created_at)",
         values,
     )
     return cur.lastrowid
@@ -107,8 +109,8 @@ def test_schema_file_exists() -> None:
     assert SCHEMA_PATH.is_file()
 
 
-def test_user_version_is_1(conn: sqlite3.Connection) -> None:
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+def test_user_version_is_2(conn: sqlite3.Connection) -> None:
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
 
 
 def test_foreign_keys_enabled_on_every_connection() -> None:
@@ -140,7 +142,7 @@ def test_schema_is_idempotent(conn: sqlite3.Connection, task_id: int) -> None:
     conn.commit()
     conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
     assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 1
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
 
 
 def test_foreign_key_check_passes_on_valid_data(conn: sqlite3.Connection, task_id: int) -> None:
@@ -167,9 +169,13 @@ def test_all_four_tables_exist(conn: sqlite3.Connection) -> None:
         (
             "tasks",
             [
-                "id", "concept_id", "task_type", "title", "prompt",
+                "id", "task_code", "concept_id", "task_type", "title", "prompt",
                 "expected_minutes", "success_criteria", "is_active", "created_at",
             ],
+        ),
+        (
+            "mutated_tasks",
+            ["id", "task_code", "title", "prompt", "mutation_axis", "model_name", "created_at"],
         ),
         ("fsrs_cards", ["task_id", "fsrs_data", "due_at", "last_reviewed_at"]),
         (

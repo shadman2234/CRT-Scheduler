@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 from enum import StrEnum
+import logging
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
@@ -20,10 +22,13 @@ from PySide6.QtWidgets import (
 
 from crt.models import DueTask, ReviewRating, utc_now
 from crt.repositories.sqlite_repository import RepositoryError
-from crt.services.mutator import BaseTaskSpec, MutatedTask, mutate_task
+from crt.services.mutator import BaseTaskSpec, DEFAULT_MODEL, MutatedTask, mutate_task
+
+logger = logging.getLogger(__name__)
 from crt.services.review_service import (
     ReviewService,
     ReviewServiceError,
+    is_eligible_for_mutation,
     pack_review_session,
 )
 
@@ -107,6 +112,7 @@ class ReviewPage(QWidget):
         now_provider: Callable[[], datetime] = utc_now,
         mutator_fn: Callable[[BaseTaskSpec], MutatedTask | None] | None = mutate_task,
         enable_mutation: bool = True,
+        confirm_mutation: Callable[[int], bool] | None = None,
         thread_pool: QThreadPool | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -115,6 +121,7 @@ class ReviewPage(QWidget):
         self._now_provider = now_provider
         self._mutator_fn = mutator_fn
         self._enable_mutation = enable_mutation and mutator_fn is not None
+        self._confirm_mutation = confirm_mutation
         self._thread_pool = thread_pool if thread_pool is not None else QThreadPool.globalInstance()
 
         self._due_tasks: list[DueTask] = []
@@ -493,9 +500,15 @@ class ReviewPage(QWidget):
             f"({remaining_count} remaining)"
         )
         self.task_type_label.setText(f"[{due_task.task.task_type.value}]")
-        self.concept_label.setText(
-            f"{due_task.concept.domain} / {due_task.concept.topic} — {due_task.concept.name}"
-        )
+        if due_task.task.task_code:
+            self.concept_label.setText(
+                f"{due_task.task.task_code}  ·  {due_task.concept.domain} / "
+                f"{due_task.concept.topic} — {due_task.concept.name}"
+            )
+        else:
+            self.concept_label.setText(
+                f"{due_task.concept.domain} / {due_task.concept.topic} — {due_task.concept.name}"
+            )
 
         now = self._now_provider()
         due_text = format_local_datetime(due_task.due_at)
@@ -513,10 +526,33 @@ class ReviewPage(QWidget):
         self.feedback_input.clear()
         self.next_review_label.setText("")
 
-        if self._enable_mutation and self._mutator_fn is not None:
-            self._start_mutation_request(due_task)
-        else:
-            self._show_original_task(due_task)
+        if self._enable_mutation and self._mutator_fn is not None and self._review_service is not None:
+            try:
+                history = self._review_service.get_review_history(due_task.task.id)
+            except (RepositoryError, ReviewServiceError, LookupError, ValueError):
+                history = []
+
+            if is_eligible_for_mutation(due_task.task, history):
+                should_mutate = (
+                    self._confirm_mutation(len(history))
+                    if self._confirm_mutation is not None
+                    else self._prompt_mutation_confirmation(len(history))
+                )
+                if should_mutate:
+                    self._start_mutation_request(due_task)
+                    return
+
+        self._show_original_task(due_task)
+
+    def _prompt_mutation_confirmation(self, review_count: int) -> bool:
+        reply = QMessageBox.question(
+            self,
+            "Mutate Task",
+            f"This task has been reviewed {review_count} times, would you like to mutate the task?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return reply == QMessageBox.StandardButton.Yes
 
     def _start_mutation_request(self, due_task: DueTask) -> None:
         assert self._mutator_fn is not None
@@ -558,6 +594,22 @@ class ReviewPage(QWidget):
 
     def _show_mutated_task(self, due_task: DueTask, mutated: MutatedTask) -> None:
         self._is_mutating = False
+        if self._review_service is not None and due_task.task.task_code:
+            try:
+                self._review_service.record_mutated_task(
+                    task_code=due_task.task.task_code,
+                    title=mutated.title,
+                    prompt=mutated.prompt,
+                    mutation_axis=mutated.mutation_axis,
+                    model_name=DEFAULT_MODEL,
+                    created_at=self._now_provider(),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to persist mutated variant for %s: %s",
+                    due_task.task.task_code,
+                    exc,
+                )
         self.task_title_label.setText(mutated.title)
         self.prompt_view.setPlainText(mutated.prompt)
         # Always lock success criteria to the SQLite base task.

@@ -17,6 +17,7 @@ from crt.models import (
     CardState,
     Concept,
     DueTask,
+    MutatedTaskRecord,
     ReviewDetail,
     ReviewRating,
     ReviewRecord,
@@ -24,14 +25,16 @@ from crt.models import (
     TaskCard,
     TaskType,
     ensure_utc,
+    format_task_code,
     format_utc_iso,
+    normalize_code_token,
     parse_utc_iso,
     utc_now,
 )
 
 APP_DIR_NAME = "CRT Scheduler"
 DEFAULT_DB_FILENAME = "crt_scheduler.db"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 
@@ -82,12 +85,57 @@ def open_connection(db_path: Path | str) -> sqlite3.Connection:
     return conn
 
 
+def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
+    """Idempotently add and backfill `tasks.task_code` for existing v1 databases."""
+    table_row = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tasks'"
+    ).fetchone()
+    if table_row is None:
+        return
+
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(tasks);")}
+    if "task_code" not in columns:
+        conn.execute("ALTER TABLE tasks ADD COLUMN task_code TEXT;")
+
+    rows = conn.execute(
+        """
+        SELECT t.id, c.domain, c.topic, t.task_code
+        FROM tasks AS t
+        JOIN concepts AS c ON c.id = t.concept_id
+        ORDER BY t.id ASC
+        """
+    ).fetchall()
+
+    max_serials: dict[tuple[str, str], int] = {}
+    for row in rows:
+        key = (normalize_code_token(str(row["domain"])), normalize_code_token(str(row["topic"])))
+        existing_code = row["task_code"]
+        if existing_code:
+            try:
+                serial = int(str(existing_code).rsplit("-", 1)[-1])
+                max_serials[key] = max(max_serials.get(key, 0), serial)
+            except ValueError:
+                pass
+            continue
+
+        next_serial = max_serials.get(key, 0) + 1
+        max_serials[key] = next_serial
+        code = format_task_code(str(row["domain"]), str(row["topic"]), next_serial)
+        conn.execute(
+            "UPDATE tasks SET task_code = ? WHERE id = ?",
+            (code, int(row["id"])),
+        )
+
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_task_code ON tasks(task_code);")
+
+
 def initialize_database(db_path: Path | str | None = None) -> Path:
     """Initialize the SQLite database at `db_path` (or the default Windows app-data path).
 
     - Creates parent directories if missing.
     - Never deletes, truncates, or overwrites existing user data.
-    - Executes `schema.sql` (`CREATE TABLE/INDEX IF NOT EXISTS`) when uninitialized or at v1.
+    - Runs idempotent v1 -> v2 migration (`task_code` backfill) when upgrading existing DBs.
+    - Executes `schema.sql` (`CREATE TABLE/INDEX IF NOT EXISTS`).
     - Rejects databases created by a newer incompatible schema version.
     """
     resolved_path = Path(db_path) if db_path is not None else default_database_path()
@@ -102,6 +150,8 @@ def initialize_database(db_path: Path | str | None = None) -> Path:
                 f"Database schema version {current_version} is newer than supported "
                 f"version {SCHEMA_VERSION}."
             )
+        if current_version < 2:
+            _migrate_v1_to_v2(conn)
         schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
         conn.executescript(schema_sql)
         # Re-assert foreign_keys after executescript for safety.
@@ -302,7 +352,44 @@ class SQLiteRepository:
             success_criteria=str(row["success_criteria"]),
             is_active=bool(row["is_active"]),
             created_at=parse_utc_iso(str(row["created_at"])),
+            task_code=str(row["task_code"]),
         )
+
+    @staticmethod
+    def _row_to_mutated_task(row: sqlite3.Row) -> MutatedTaskRecord:
+        model_raw = row["model_name"]
+        return MutatedTaskRecord(
+            id=int(row["id"]),
+            task_code=str(row["task_code"]),
+            title=str(row["title"]),
+            prompt=str(row["prompt"]),
+            mutation_axis=str(row["mutation_axis"]),
+            model_name=str(model_raw) if model_raw is not None else None,
+            created_at=parse_utc_iso(str(row["created_at"])),
+        )
+
+    @staticmethod
+    def _next_task_code(conn: sqlite3.Connection, concept_id: int) -> str:
+        concept_row = conn.execute(
+            "SELECT domain, topic FROM concepts WHERE id = ?",
+            (concept_id,),
+        ).fetchone()
+        if concept_row is None:
+            raise IntegrityConstraintError(f"Concept {concept_id} does not exist.")
+        domain = str(concept_row["domain"])
+        topic = str(concept_row["topic"])
+        prefix = f"{normalize_code_token(domain)}-{normalize_code_token(topic)}-"
+        existing = conn.execute(
+            "SELECT task_code FROM tasks WHERE task_code LIKE ? ESCAPE '\\'",
+            (f"{_escape_like(prefix)}%",),
+        ).fetchall()
+        max_serial = 0
+        for row in existing:
+            code = str(row["task_code"])
+            suffix = code.rsplit("-", 1)[-1]
+            if suffix.isdigit():
+                max_serial = max(max_serial, int(suffix))
+        return format_task_code(domain, topic, max_serial + 1)
 
     @staticmethod
     def _row_to_task_card(row: sqlite3.Row) -> TaskCard:
@@ -415,15 +502,17 @@ class SQLiteRepository:
         created_iso = _resolve_timestamp(created_at)
 
         with self._transaction() as conn:
+            task_code = self._next_task_code(conn, clean_concept_id)
             cursor = conn.execute(
                 """
                 INSERT INTO tasks (
-                    concept_id, task_type, title, prompt,
+                    task_code, concept_id, task_type, title, prompt,
                     expected_minutes, success_criteria, is_active, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
                 """,
                 (
+                    task_code,
                     clean_concept_id,
                     clean_type.value,
                     clean_title,
@@ -436,7 +525,7 @@ class SQLiteRepository:
             task_id = int(cursor.lastrowid)
             row = conn.execute(
                 """
-                SELECT id, concept_id, task_type, title, prompt,
+                SELECT id, task_code, concept_id, task_type, title, prompt,
                        expected_minutes, success_criteria, is_active, created_at
                 FROM tasks
                 WHERE id = ?
@@ -451,7 +540,7 @@ class SQLiteRepository:
         with self._read_transaction() as conn:
             row = conn.execute(
                 """
-                SELECT id, concept_id, task_type, title, prompt,
+                SELECT id, task_code, concept_id, task_type, title, prompt,
                        expected_minutes, success_criteria, is_active, created_at
                 FROM tasks
                 WHERE id = ?
@@ -515,7 +604,7 @@ class SQLiteRepository:
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         query = f"""
-            SELECT t.id, t.concept_id, t.task_type, t.title, t.prompt,
+            SELECT t.id, t.task_code, t.concept_id, t.task_type, t.title, t.prompt,
                    t.expected_minutes, t.success_criteria, t.is_active, t.created_at
             FROM tasks AS t
             JOIN concepts AS c ON c.id = t.concept_id
@@ -564,7 +653,7 @@ class SQLiteRepository:
         with self._transaction() as conn:
             existing = conn.execute(
                 """
-                SELECT id, concept_id, task_type, title, prompt,
+                SELECT id, task_code, concept_id, task_type, title, prompt,
                        expected_minutes, success_criteria, is_active, created_at
                 FROM tasks
                 WHERE id = ?
@@ -584,7 +673,7 @@ class SQLiteRepository:
             )
             updated = conn.execute(
                 """
-                SELECT id, concept_id, task_type, title, prompt,
+                SELECT id, task_code, concept_id, task_type, title, prompt,
                        expected_minutes, success_criteria, is_active, created_at
                 FROM tasks
                 WHERE id = ?
@@ -608,7 +697,7 @@ class SQLiteRepository:
 
             row = conn.execute(
                 """
-                SELECT id, concept_id, task_type, title, prompt,
+                SELECT id, task_code, concept_id, task_type, title, prompt,
                        expected_minutes, success_criteria, is_active, created_at
                 FROM tasks
                 WHERE id = ?
@@ -648,6 +737,7 @@ class SQLiteRepository:
         query = """
             SELECT
                 t.id AS task_id,
+                t.task_code AS task_code,
                 t.concept_id AS task_concept_id,
                 t.task_type AS task_type,
                 t.title AS task_title,
@@ -693,6 +783,7 @@ class SQLiteRepository:
                 success_criteria=str(row["task_success_criteria"]),
                 is_active=bool(row["task_is_active"]),
                 created_at=parse_utc_iso(str(row["task_created_at"])),
+                task_code=str(row["task_code"]),
             )
             concept = Concept(
                 id=int(row["concept_id"]),
@@ -738,15 +829,17 @@ class SQLiteRepository:
         created_iso = _resolve_timestamp(created_at)
 
         with self._transaction() as conn:
+            task_code = self._next_task_code(conn, clean_concept_id)
             cursor = conn.execute(
                 """
                 INSERT INTO tasks (
-                    concept_id, task_type, title, prompt,
+                    task_code, concept_id, task_type, title, prompt,
                     expected_minutes, success_criteria, is_active, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
                 """,
                 (
+                    task_code,
                     clean_concept_id,
                     clean_type.value,
                     clean_title,
@@ -759,7 +852,7 @@ class SQLiteRepository:
             task_id = int(cursor.lastrowid)
             task_row = conn.execute(
                 """
-                SELECT id, concept_id, task_type, title, prompt,
+                SELECT id, task_code, concept_id, task_type, title, prompt,
                        expected_minutes, success_criteria, is_active, created_at
                 FROM tasks
                 WHERE id = ?
@@ -1024,3 +1117,65 @@ class SQLiteRepository:
             )
             for row in rows
         ]
+
+    # ------------------------------------------------------------------ Mutated tasks
+
+    def save_mutated_task(
+        self,
+        *,
+        task_code: str,
+        title: str,
+        prompt: str,
+        mutation_axis: str,
+        model_name: str | None = None,
+        created_at: datetime | None = None,
+    ) -> MutatedTaskRecord:
+        """Persist a mutated prompt variant linked to a parent task by `task_code`."""
+        clean_code = _validate_non_empty_text(task_code, "task_code")
+        clean_title = _validate_non_empty_text(title, "title")
+        clean_prompt = _validate_non_empty_text(prompt, "prompt")
+        clean_axis = _validate_non_empty_text(mutation_axis, "mutation_axis")
+        clean_model = model_name.strip() if isinstance(model_name, str) and model_name.strip() else None
+        created_iso = _resolve_timestamp(created_at)
+
+        with self._transaction() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO mutated_tasks (
+                    task_code, title, prompt, mutation_axis, model_name, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (clean_code, clean_title, clean_prompt, clean_axis, clean_model, created_iso),
+            )
+            mutated_id = int(cursor.lastrowid)
+            row = conn.execute(
+                """
+                SELECT id, task_code, title, prompt, mutation_axis, model_name, created_at
+                FROM mutated_tasks
+                WHERE id = ?
+                """,
+                (mutated_id,),
+            ).fetchone()
+
+        return self._row_to_mutated_task(row)
+
+    def list_mutated_tasks(self, *, task_code: str | None = None) -> list[MutatedTaskRecord]:
+        """List persisted mutated prompt variants ordered chronologically."""
+        clauses: list[str] = []
+        params: list[object] = []
+
+        if task_code is not None:
+            clauses.append("task_code = ?")
+            params.append(_validate_non_empty_text(task_code, "task_code"))
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        query = f"""
+            SELECT id, task_code, title, prompt, mutation_axis, model_name, created_at
+            FROM mutated_tasks
+            {where_sql}
+            ORDER BY created_at ASC, id ASC
+        """
+        with self._read_transaction() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [self._row_to_mutated_task(row) for row in rows]

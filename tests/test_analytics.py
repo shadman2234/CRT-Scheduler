@@ -316,9 +316,8 @@ def test_dashboard_and_analytics_refresh_automatically_after_review(
         )
 
         # Complete a review via ReviewPage; Dashboard & Analytics should auto-refresh.
+        window.review_page._enable_mutation = False
         window.navigate_to("Review")
-        if window.review_page.use_original_button.isEnabled():
-            window.review_page.use_original_button.click()
         window.review_page.start_button.click()
         window.review_page.finish_button.click()
         window.review_page.easy_button.click()

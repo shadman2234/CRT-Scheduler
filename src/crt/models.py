@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from enum import IntEnum, StrEnum
+import re
 
 
 class TaskType(StrEnum):
@@ -58,6 +59,26 @@ def parse_utc_iso(raw: str) -> datetime:
     return ensure_utc(parsed)
 
 
+def normalize_code_token(value: str) -> str:
+    """Normalize a domain or topic into an uppercase token using `_` separators.
+
+    Hyphens (`-`) are strictly reserved as the 3-part delimiter in `task_code`.
+    """
+    if not isinstance(value, str):
+        raise ValueError("Code token must be a string.")
+    collapsed = re.sub(r"[^A-Za-z0-9]+", "_", value.strip()).strip("_").upper()
+    if not collapsed:
+        raise ValueError(f"Cannot normalize empty code token from {value!r}.")
+    return collapsed
+
+
+def format_task_code(domain: str, topic: str, serial: int) -> str:
+    """Format a human-readable unique code: `<DOMAIN>-<TOPIC>-<NNN>`."""
+    if isinstance(serial, bool) or not isinstance(serial, int) or serial <= 0:
+        raise ValueError(f"Task serial must be a positive integer, got {serial!r}.")
+    return f"{normalize_code_token(domain)}-{normalize_code_token(topic)}-{serial:03d}"
+
+
 @dataclass(frozen=True, slots=True)
 class Concept:
     """A knowledge concept grouped under a domain and topic."""
@@ -81,6 +102,20 @@ class Task:
     expected_minutes: int
     success_criteria: str
     is_active: bool
+    created_at: datetime
+    task_code: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class MutatedTaskRecord:
+    """Persisted mutated prompt variant linked to a parent task via `task_code`."""
+
+    id: int
+    task_code: str
+    title: str
+    prompt: str
+    mutation_axis: str
+    model_name: str | None
     created_at: datetime
 
 
