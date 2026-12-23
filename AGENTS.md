@@ -78,14 +78,11 @@ Rules:
 7. Explain meaningful SWE decisions concisely, especially dependency direction, tradeoffs, and testability.
 8. If requirements are ambiguous, choose a reversible low-risk default and state the assumption; ask before destructive changes.
 
-## Local LLM environment (Ollama)
-- Already set up and verified locally — do not re-check, re-pull, or hard-code `D:\Ollama\models` in source files.
-- Model: `qwen3:14b` (9.3 GB on disk, ~9.6 GB in VRAM, 100% GPU on RTX 4070 Super 12 GB)
-- Endpoint: `http://localhost:11434/api/generate`
-- Models path: `D:\Ollama\models` (via `OLLAMA_MODELS`)
-- Pass `"think": false` in the Ollama JSON payload, do not rely on `/no_think` alone.
-- Default request settings: `stream: false`, `format: "json"`, `keep_alive: "15m"`, `options: { "num_ctx": 4096, "temperature": 0.3 }`
-- Prefix generation prompts with `/no_think` unless reasoning is explicitly needed.
+## LLM environment (Gemini API)
+- Uses the `google-genai` SDK (`from google import genai` and `from google.genai import types`); no local Ollama or fallback provider.
+- Reads the API key exclusively from the `GEMINI_API_KEY` environment variable — never hard-code or log keys.
+- Default model: `gemini-3.5-flash-lite` (override via `CRT_GEMINI_MODEL`).
+- Free tier: mutate on demand only; do not run parallel batch bursts, and never retry HTTP 429 (`RESOURCE_EXHAUSTED`).
 
 ## Suggested delivery sequence
 1. Minimal PySide6 application shell and navigation.

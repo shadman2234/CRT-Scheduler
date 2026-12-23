@@ -1,23 +1,22 @@
-"""Focused unit tests for `crt.services.mutator` (mocked Ollama HTTP boundary)."""
+"""Focused unit tests for `crt.services.mutator` (mocked `google-genai` client)."""
 
 from __future__ import annotations
 
 import json
-import urllib.error
-import urllib.request
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from google.genai import errors as genai_errors
 
 from crt.services.mutator import (
-    DEFAULT_KEEP_ALIVE,
+    API_KEY_ENV_VAR,
     DEFAULT_MODEL,
-    DEFAULT_NUM_CTX,
     DEFAULT_TEMPERATURE,
-    OLLAMA_GENERATE_URL,
+    MODEL_ENV_VAR,
     BaseTaskSpec,
     MutatedTask,
-    MutationOutput,
+    _GeminiMutationSchema,
     mutate_task,
 )
 
@@ -25,83 +24,76 @@ from crt.services.mutator import (
 def _sample_base_task() -> BaseTaskSpec:
     return BaseTaskSpec(
         domain="DSA",
-        topic="Graphs",
-        concept="BFS Traversal",
+        topic="Trees",
+        concept="BST Invariants",
         task_type="SRC",
-        title="BFS Order Trace",
+        title="Check BST Validity & Ancestor Bounds",
         prompt=(
-            "Given an undirected graph with vertices A-E and edges "
-            "(A,B), (A,C), (B,D), (C,E), trace BFS starting at A with "
-            "alphabetical neighbor tie-breaking."
+            "Given a 6-node binary tree with values placed at root 50, verify whether "
+            "it satisfies strict BST ordering by tracking valid (L, R) ancestor bounds at every node."
         ),
         expected_minutes=5,
-        success_criteria="Correct queue transitions and visitation order.",
+        success_criteria=(
+            "Correct (L, R) interval at each node and accurate identification of the "
+            "first violating node (if any)."
+        ),
     )
 
 
-class _FakeHTTPResponse:
-    def __init__(self, body: dict[str, Any]) -> None:
-        self._data = json.dumps(body).encode("utf-8")
+class _FakeModels:
+    def __init__(self, outcomes: list[Any]) -> None:
+        self._outcomes = list(outcomes)
+        self.calls: list[dict[str, Any]] = []
 
-    def read(self) -> bytes:
-        return self._data
+    def generate_content(
+        self, *, model: str, contents: str, config: Any
+    ) -> SimpleNamespace:
+        self.calls.append({"model": model, "contents": contents, "config": config})
+        outcome = self._outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return SimpleNamespace(text=outcome)
 
-    def __enter__(self) -> _FakeHTTPResponse:
-        return self
 
-    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
-        return None
+class _FakeClient:
+    def __init__(self, outcomes: list[Any]) -> None:
+        self.models = _FakeModels(outcomes)
 
 
-def test_request_payload_matches_ollama_settings_and_locks_base_fields(
+def test_config_schema_wiring_and_locked_fields_preserved(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured: dict[str, Any] = {}
-
-    def fake_urlopen(req: urllib.request.Request, timeout: int = 0) -> _FakeHTTPResponse:
-        captured["url"] = req.full_url
-        captured["timeout"] = timeout
-        captured["payload"] = json.loads(req.data.decode("utf-8"))
-        return _FakeHTTPResponse(
-            {
-                "response": json.dumps(
-                    {
-                        "title": "BFS Trace on P-Q-R-S-T",
-                        "prompt": (
-                            "Given an undirected graph with vertices P-T and edges "
-                            "(P,Q), (P,R), (Q,S), (R,T), trace BFS starting at P with "
-                            "alphabetical neighbor tie-breaking."
-                        ),
-                        "mutation_axis": "topology",
-                    }
-                )
-            }
-        )
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setenv(MODEL_ENV_VAR, "gemini-3.8-flash-custom")
+    payload = json.dumps(
+        {
+            "title": "BST Bounds Trace (Root 40)",
+            "prompt": (
+                "root=40; 40->L:25, R:60; 25->L:10, R:35; 60->L:55. "
+                "Using preorder traversal, check strict BST ordering with (L, R) bounds."
+            ),
+            "mutation_axis": "topology",
+        }
+    )
+    fake_client = _FakeClient([payload])
     base = _sample_base_task()
 
-    result = mutate_task(base, recent_variants=["A-B-C-D-E tree"])
+    result = mutate_task(base, recent_variants=["root=50"], client=fake_client)
 
-    assert captured["url"] == OLLAMA_GENERATE_URL
-    assert captured["timeout"] == 30
-    payload = captured["payload"]
-    assert payload["model"] == DEFAULT_MODEL
-    assert payload["stream"] is False
-    assert payload["think"] is False
-    assert payload["format"] == MutationOutput.model_json_schema()
-    assert payload["keep_alive"] == DEFAULT_KEEP_ALIVE
-    assert payload["options"] == {
-        "num_ctx": DEFAULT_NUM_CTX,
-        "temperature": DEFAULT_TEMPERATURE,
-    }
-    assert payload["prompt"].startswith("/no_think\n")
-    assert "do NOT" in payload["system"] or "NEVER add new objectives" in payload["system"]
+    assert len(fake_client.models.calls) == 1
+    call = fake_client.models.calls[0]
+    assert call["model"] == "gemini-3.8-flash-custom"
+    config = call["config"]
+    assert config.response_mime_type == "application/json"
+    assert config.response_schema is _GeminiMutationSchema
+    assert config.temperature == DEFAULT_TEMPERATURE
+    assert "Contract Lock" in config.system_instruction
+    assert "No Spoilers" in config.system_instruction
+    assert "root=50" in call["contents"]
 
     assert isinstance(result, MutatedTask)
-    assert result.title == "BFS Trace on P-Q-R-S-T"
+    assert result.title == "BST Bounds Trace (Root 40)"
     assert result.mutation_axis == "topology"
-    # Locked fields must match base task verbatim.
+    # Locked fields always come verbatim from BaseTaskSpec.
     assert result.domain == base.domain
     assert result.topic == base.topic
     assert result.concept == base.concept
@@ -110,80 +102,65 @@ def test_request_payload_matches_ollama_settings_and_locks_base_fields(
     assert result.success_criteria == base.success_criteria
 
 
-def test_rejects_extra_locked_fields_and_retries_until_valid(
+def test_validation_failure_retries_and_succeeds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    responses = [
-        # Attempt 1: LLM tries to sneak in locked `success_criteria` -> rejected by Pydantic.
-        _FakeHTTPResponse(
-            {
-                "response": json.dumps(
-                    {
-                        "title": "Bad Mutation",
-                        "prompt": "Rewritten prompt",
-                        "mutation_axis": "input_values",
-                        "success_criteria": "Sneaky new rubric",
-                    }
-                )
-            }
-        ),
-        # Attempt 2: valid strict JSON.
-        _FakeHTTPResponse(
-            {
-                "response": json.dumps(
-                    {
-                        "title": "Valid Mutation",
-                        "prompt": "Undirected graph X-Y-Z with alphabetical order.",
-                        "mutation_axis": "starting_state",
-                    }
-                )
-            }
-        ),
-    ]
-    calls = 0
-
-    def fake_urlopen(_req: urllib.request.Request, timeout: int = 0) -> _FakeHTTPResponse:
-        nonlocal calls
-        resp = responses[calls]
-        calls += 1
-        return resp
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.delenv(MODEL_ENV_VAR, raising=False)
+    # Attempt 1 sneaks in locked `success_criteria` -> rejected by extra="forbid".
+    bad_json = json.dumps(
+        {
+            "title": "Bad",
+            "prompt": "Bad prompt",
+            "mutation_axis": "topology",
+            "success_criteria": "Sneaky rewrite",
+        }
+    )
+    good_json = json.dumps(
+        {
+            "title": "Valid",
+            "prompt": "root=30; 30->L:15, R:45. Trace preorder (L, R) bounds.",
+            "mutation_axis": "input_values",
+        }
+    )
+    fake_client = _FakeClient([bad_json, good_json])
     base = _sample_base_task()
 
-    result = mutate_task(base, max_attempts=2)
+    result = mutate_task(base, max_attempts=2, client=fake_client)
 
-    assert calls == 2
+    assert len(fake_client.models.calls) == 2
+    assert fake_client.models.calls[0]["model"] == DEFAULT_MODEL
     assert result is not None
-    assert result.title == "Valid Mutation"
+    assert result.title == "Valid"
     assert result.success_criteria == base.success_criteria
 
 
-def test_returns_none_after_malformed_json_or_missing_keys(
+def test_returns_none_after_exhausted_validation_retries() -> None:
+    fake_client = _FakeClient(["{not json", json.dumps({"title": "Missing keys"})])
+
+    assert mutate_task(_sample_base_task(), max_attempts=2, client=fake_client) is None
+    assert len(fake_client.models.calls) == 2
+
+
+def test_returns_none_immediately_on_429_without_retrying() -> None:
+    rate_limit_error = genai_errors.APIError(
+        code=429,
+        response_json={"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota"}},
+    )
+    fake_client = _FakeClient([rate_limit_error, "{}"])
+
+    assert mutate_task(_sample_base_task(), max_attempts=2, client=fake_client) is None
+    assert len(fake_client.models.calls) == 1
+
+
+def test_returns_none_immediately_on_missing_api_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    bad_responses = [
-        _FakeHTTPResponse({"response": "{not valid json"}),
-        _FakeHTTPResponse({"response": json.dumps({"title": "Missing keys"})}),
-    ]
-    calls = 0
-
-    def fake_urlopen(_req: urllib.request.Request, timeout: int = 0) -> _FakeHTTPResponse:
-        nonlocal calls
-        resp = bad_responses[calls]
-        calls += 1
-        return resp
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-
-    assert mutate_task(_sample_base_task(), max_attempts=2) is None
-    assert calls == 2
-
-
-def test_returns_none_on_connection_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_urlopen(_req: urllib.request.Request, timeout: int = 0) -> _FakeHTTPResponse:
-        raise urllib.error.URLError("connection refused")
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-
+    monkeypatch.delenv(API_KEY_ENV_VAR, raising=False)
     assert mutate_task(_sample_base_task()) is None
+
+
+def test_returns_none_immediately_on_connection_error() -> None:
+    fake_client = _FakeClient([ConnectionError("network unreachable"), "{}"])
+
+    assert mutate_task(_sample_base_task(), max_attempts=2, client=fake_client) is None
+    assert len(fake_client.models.calls) == 1
