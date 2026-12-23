@@ -22,6 +22,17 @@ DEFAULT_TEMPERATURE = 0.3
 REQUEST_TIMEOUT_SECONDS = 30
 DEFAULT_MAX_ATTEMPTS = 2
 
+MutationAxis = Literal[
+    "input_values",
+    "topology",
+    "starting_state",
+    "collision_sequence",
+    "scenario_framing",
+    "constraint",
+    "edge_case",
+    "interface_requirement",
+]
+
 _SYSTEM_PROMPT = """\
 You mutate cold-recall study prompts for a spaced-repetition app.
 
@@ -44,7 +55,9 @@ Strict Rules:
 - Respond with strict JSON only, containing EXACTLY these three string keys:
   - "title": updated concise title string
   - "prompt": updated task prompt string
-  - "mutation_axis": short string explaining what changed
+  - "mutation_axis": EXACTLY ONE of these canonical strings:
+    "input_values", "topology", "starting_state", "collision_sequence",
+    "scenario_framing", "constraint", "edge_case", "interface_requirement"
 """
 
 
@@ -70,7 +83,7 @@ class MutationOutput(BaseModel):
 
     title: str = Field(min_length=1)
     prompt: str = Field(min_length=1)
-    mutation_axis: str = Field(min_length=1)
+    mutation_axis: MutationAxis
 
 
 class MutatedTask(BaseModel):
@@ -86,7 +99,7 @@ class MutatedTask(BaseModel):
     prompt: str
     expected_minutes: int
     success_criteria: str
-    mutation_axis: str
+    mutation_axis: MutationAxis
 
 
 def _build_prompt(
@@ -116,7 +129,8 @@ def _build_request_payload(
         "system": _SYSTEM_PROMPT,
         "prompt": _build_prompt(base_task, recent_variants),
         "stream": False,
-        "format": "json",
+        "think": False,
+        "format": MutationOutput.model_json_schema(),
         "keep_alive": DEFAULT_KEEP_ALIVE,
         "options": {
             "num_ctx": DEFAULT_NUM_CTX,

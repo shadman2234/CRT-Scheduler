@@ -83,6 +83,7 @@ Rules:
 - Model: `qwen3:14b` (9.3 GB on disk, ~9.6 GB in VRAM, 100% GPU on RTX 4070 Super 12 GB)
 - Endpoint: `http://localhost:11434/api/generate`
 - Models path: `D:\Ollama\models` (via `OLLAMA_MODELS`)
+- Pass `"think": false` in the Ollama JSON payload, do not rely on `/no_think` alone.
 - Default request settings: `stream: false`, `format: "json"`, `keep_alive: "15m"`, `options: { "num_ctx": 4096, "temperature": 0.3 }`
 - Prefix generation prompts with `/no_think` unless reasoning is explicitly needed.
 

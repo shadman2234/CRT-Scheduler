@@ -17,6 +17,7 @@ from crt.services.mutator import (
     OLLAMA_GENERATE_URL,
     BaseTaskSpec,
     MutatedTask,
+    MutationOutput,
     mutate_task,
 )
 
@@ -71,7 +72,7 @@ def test_request_payload_matches_ollama_settings_and_locks_base_fields(
                             "(P,Q), (P,R), (Q,S), (R,T), trace BFS starting at P with "
                             "alphabetical neighbor tie-breaking."
                         ),
-                        "mutation_axis": "Changed vertex labels and edge topology",
+                        "mutation_axis": "topology",
                     }
                 )
             }
@@ -87,7 +88,8 @@ def test_request_payload_matches_ollama_settings_and_locks_base_fields(
     payload = captured["payload"]
     assert payload["model"] == DEFAULT_MODEL
     assert payload["stream"] is False
-    assert payload["format"] == "json"
+    assert payload["think"] is False
+    assert payload["format"] == MutationOutput.model_json_schema()
     assert payload["keep_alive"] == DEFAULT_KEEP_ALIVE
     assert payload["options"] == {
         "num_ctx": DEFAULT_NUM_CTX,
@@ -98,7 +100,7 @@ def test_request_payload_matches_ollama_settings_and_locks_base_fields(
 
     assert isinstance(result, MutatedTask)
     assert result.title == "BFS Trace on P-Q-R-S-T"
-    assert result.mutation_axis == "Changed vertex labels and edge topology"
+    assert result.mutation_axis == "topology"
     # Locked fields must match base task verbatim.
     assert result.domain == base.domain
     assert result.topic == base.topic
@@ -119,7 +121,7 @@ def test_rejects_extra_locked_fields_and_retries_until_valid(
                     {
                         "title": "Bad Mutation",
                         "prompt": "Rewritten prompt",
-                        "mutation_axis": "Tried to alter rubric",
+                        "mutation_axis": "input_values",
                         "success_criteria": "Sneaky new rubric",
                     }
                 )
@@ -132,7 +134,7 @@ def test_rejects_extra_locked_fields_and_retries_until_valid(
                     {
                         "title": "Valid Mutation",
                         "prompt": "Undirected graph X-Y-Z with alphabetical order.",
-                        "mutation_axis": "New node labels",
+                        "mutation_axis": "starting_state",
                     }
                 )
             }
