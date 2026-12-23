@@ -219,6 +219,14 @@ class ReviewPage(QWidget):
         self.task_type_label.setFont(type_font)
         self.task_type_label.setStyleSheet("color: #4dd0e1;")
 
+        self.task_code_label = QLabel("")
+        self.task_code_label.setObjectName("taskCodeLabel")
+        code_font = self.task_code_label.font()
+        code_font.setPointSize(code_font.pointSize() + 1)
+        code_font.setBold(True)
+        self.task_code_label.setFont(code_font)
+        self.task_code_label.setStyleSheet("color: #80deea;")
+
         self.task_title_label = QLabel("No due tasks")
         self.task_title_label.setObjectName("taskTitleLabel")
         title_font = self.task_title_label.font()
@@ -248,6 +256,7 @@ class ReviewPage(QWidget):
         self.variant_badge_label.setStyleSheet("color: #b0bec5;")
 
         meta_row.addWidget(self.task_type_label)
+        meta_row.addWidget(self.task_code_label)
         meta_row.addWidget(self.task_title_label, stretch=1)
         meta_row.addWidget(self.variant_badge_label)
         meta_row.addWidget(self.concept_label)
@@ -469,6 +478,7 @@ class ReviewPage(QWidget):
 
         self.queue_label.setText("0 due tasks")
         self.task_type_label.setText("")
+        self.task_code_label.setText("")
         self.task_title_label.setText("No due tasks")
         self.variant_badge_label.setText("")
         self.concept_label.setText("")
@@ -500,15 +510,10 @@ class ReviewPage(QWidget):
             f"({remaining_count} remaining)"
         )
         self.task_type_label.setText(f"[{due_task.task.task_type.value}]")
-        if due_task.task.task_code:
-            self.concept_label.setText(
-                f"{due_task.task.task_code}  ·  {due_task.concept.domain} / "
-                f"{due_task.concept.topic} — {due_task.concept.name}"
-            )
-        else:
-            self.concept_label.setText(
-                f"{due_task.concept.domain} / {due_task.concept.topic} — {due_task.concept.name}"
-            )
+        self.task_code_label.setText(due_task.task.task_code)
+        self.concept_label.setText(
+            f"{due_task.concept.domain} / {due_task.concept.topic} — {due_task.concept.name}"
+        )
 
         now = self._now_provider()
         due_text = format_local_datetime(due_task.due_at)

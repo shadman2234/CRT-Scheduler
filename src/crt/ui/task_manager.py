@@ -172,9 +172,9 @@ class TaskManagerPage(QWidget):
         filter_row.addWidget(self.status_filter)
         layout.addLayout(filter_row)
 
-        self.tasks_table = QTableWidget(0, 4)
+        self.tasks_table = QTableWidget(0, 3)
         self.tasks_table.setHorizontalHeaderLabels(
-            ["Domain", "Topic", "Task Type", "Prompt"]
+            ["Code", "Task Type", "Prompt"]
         )
         self.tasks_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tasks_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -182,10 +182,10 @@ class TaskManagerPage(QWidget):
         self.tasks_table.verticalHeader().setVisible(False)
         self.tasks_table.verticalHeader().setDefaultSectionSize(36)
         header = self.tasks_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(True)
+        self.tasks_table.setColumnWidth(0, 190)
+        self.tasks_table.setColumnWidth(1, 100)
         layout.addWidget(self.tasks_table, stretch=1)
 
         action_row = QHBoxLayout()
@@ -436,8 +436,7 @@ class TaskManagerPage(QWidget):
             status_text = "Active" if task.is_active else "Archived"
 
             values = [
-                domain_text,
-                topic_text,
+                task.task_code,
                 task.task_type.value,
                 task.prompt,
             ]

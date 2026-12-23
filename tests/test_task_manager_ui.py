@@ -281,21 +281,20 @@ def test_search_and_filter_by_domain_topic_type_and_status(app_bundle) -> None:
     # Filter by topic within domain
     page.topic_filter.setCurrentIndex(page.topic_filter.findData("DP"))
     assert page.tasks_table.rowCount() == 1
-    assert page.tasks_table.item(0, 1).text() == "DP"
-    assert page.tasks_table.item(0, 2).text() == "SRC"
-    assert page.tasks_table.item(0, 3).text() == "Write 1D DP recurrence."
+    assert page.tasks_table.item(0, 1).text() == "SRC"
+    assert page.tasks_table.item(0, 2).text() == "Write 1D DP recurrence."
 
     # Reset domain/topic, filter by type
     page.domain_filter.setCurrentIndex(page.domain_filter.findData(None))
     page.type_filter.setCurrentIndex(page.type_filter.findData(TaskType.ACR))
     assert page.tasks_table.rowCount() == 1
-    assert page.tasks_table.item(0, 2).text() == "ACR"
+    assert page.tasks_table.item(0, 1).text() == "ACR"
 
     # Reset type, search by keyword
     page.type_filter.setCurrentIndex(page.type_filter.findData(None))
     page.search_input.setText("Softmax")
     assert page.tasks_table.rowCount() == 1
-    assert page.tasks_table.item(0, 3).text() == "Explain max-subtraction trick."
+    assert page.tasks_table.item(0, 2).text() == "Explain max-subtraction trick."
 
 
 # ------------------------------------------------ Editing & Archiving (preserving history)
@@ -343,9 +342,9 @@ def test_edit_and_archive_task_preserve_scheduling_and_review_history(app_bundle
     assert updated.title == "Updated MVCC Title"
     assert updated.task_type == TaskType.ACR
     assert updated.expected_minutes == 14
-    assert page.tasks_table.item(0, 2).text() == "ACR"
-    assert page.tasks_table.item(0, 3).text() == "Construct a write-skew anomaly schedule."
-    assert page.tasks_table.item(0, 3).font().italic() is False
+    assert page.tasks_table.item(0, 1).text() == "ACR"
+    assert page.tasks_table.item(0, 2).text() == "Construct a write-skew anomaly schedule."
+    assert page.tasks_table.item(0, 2).font().italic() is False
 
     # Editing must preserve FSRS card and review logs
     assert review_service.get_task_card(task_id) == review_outcome.card
@@ -357,7 +356,7 @@ def test_edit_and_archive_task_preserve_scheduling_and_review_history(app_bundle
 
     archived = repo.get_task(task_id)
     assert archived is not None and archived.is_active is False
-    assert page.tasks_table.item(0, 3).font().italic() is True
+    assert page.tasks_table.item(0, 2).font().italic() is True
     assert not page.archive_task_button.isEnabled()
 
     # Status filter distinguishes active vs archived clearly
@@ -421,16 +420,14 @@ def test_tasks_and_fsrs_cards_persist_across_application_restart(qapp, db_file: 
                 page2.tasks_table.item(r, 0).text(),
                 page2.tasks_table.item(r, 1).text(),
                 page2.tasks_table.item(r, 2).text(),
-                page2.tasks_table.item(r, 3).text(),
-                page2.tasks_table.item(r, 3).font().italic(),
+                page2.tasks_table.item(r, 2).font().italic(),
             )
             for r in range(page2.tasks_table.rowCount())
         ]
         assert rows == [
-            ("Systems", "OS", "SRC", "Trace 4-level x86-64 address translation.", False),
+            ("SYSTEMS-OS-001", "SRC", "Trace 4-level x86-64 address translation.", False),
             (
-                "Systems",
-                "OS",
+                "SYSTEMS-OS-002",
                 "ACR",
                 "Reconstruct major vs minor page fault handling under pressure.",
                 True,
