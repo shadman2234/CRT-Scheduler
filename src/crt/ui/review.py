@@ -373,6 +373,15 @@ class ReviewPage(QWidget):
         next_font.setBold(True)
         self.next_review_label.setFont(next_font)
 
+        self.skip_task_button = QPushButton("Skip Task")
+        self.skip_task_button.setObjectName("skipTaskButton")
+        self.skip_task_button.setMinimumHeight(40)
+        self.skip_task_button.setMinimumWidth(140)
+        skip_btn_font = self.skip_task_button.font()
+        skip_btn_font.setPointSize(11)
+        skip_btn_font.setBold(True)
+        self.skip_task_button.setFont(skip_btn_font)
+
         self.next_task_button = QPushButton("Next Task")
         self.next_task_button.setMinimumHeight(40)
         self.next_task_button.setMinimumWidth(140)
@@ -382,6 +391,7 @@ class ReviewPage(QWidget):
         self.next_task_button.setFont(next_btn_font)
 
         footer_row.addWidget(self.next_review_label, stretch=1)
+        footer_row.addWidget(self.skip_task_button)
         footer_row.addWidget(self.next_task_button)
         grading_layout.addLayout(footer_row)
 
@@ -393,6 +403,7 @@ class ReviewPage(QWidget):
         self.start_button.clicked.connect(self._on_start_timer)
         self.pause_resume_button.clicked.connect(self._on_toggle_pause)
         self.finish_button.clicked.connect(self._on_finish_early)
+        self.skip_task_button.clicked.connect(self._on_skip_task)
         self.next_task_button.clicked.connect(self._on_next_task)
 
         for rating, button in self.rating_buttons.items():
@@ -592,6 +603,10 @@ class ReviewPage(QWidget):
         for button in self.rating_buttons.values():
             button.setEnabled(can_grade)
         self.feedback_input.setEnabled(can_grade)
+        self.skip_task_button.setEnabled(
+            state in (ReviewState.READY, ReviewState.IN_PROGRESS, ReviewState.GRADING)
+            and not self._is_submitting
+        )
         self.next_task_button.setEnabled(state == ReviewState.COMPLETED)
 
     def _show_status(self, message: str, *, is_error: bool) -> None:
@@ -702,6 +717,21 @@ class ReviewPage(QWidget):
             is_error=False,
         )
         self.review_completed.emit()
+
+    def _on_skip_task(self) -> None:
+        if (
+            self._state not in (ReviewState.READY, ReviewState.IN_PROGRESS, ReviewState.GRADING)
+            or self._is_submitting
+        ):
+            return
+        self._timer.stop()
+        self._is_paused = False
+        self._current_index += 1
+        next_task = self.current_due_task
+        if next_task is not None:
+            self._enter_ready_state(next_task)
+        else:
+            self.refresh()
 
     def _on_next_task(self) -> None:
         if self._state != ReviewState.COMPLETED:
