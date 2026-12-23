@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import datetime
 from enum import StrEnum
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
@@ -20,11 +20,57 @@ from PySide6.QtWidgets import (
 
 from crt.models import DueTask, ReviewRating, utc_now
 from crt.repositories.sqlite_repository import RepositoryError
+from crt.services.mutator import BaseTaskSpec, MutatedTask, mutate_task
 from crt.services.review_service import (
     ReviewService,
     ReviewServiceError,
     pack_review_session,
 )
+
+
+class _MutationWorkerSignals(QObject):
+    """Signals emitted from the background mutation worker to the GUI thread."""
+
+    finished = Signal(int, object)
+
+
+class _MutationWorker(QRunnable):
+    """Background task invoking `mutator_fn` off the Qt GUI thread."""
+
+    def __init__(
+        self,
+        request_id: int,
+        base_task: BaseTaskSpec,
+        mutator_fn: Callable[[BaseTaskSpec], MutatedTask | None],
+    ) -> None:
+        super().__init__()
+        self.request_id = request_id
+        self.base_task = base_task
+        self.mutator_fn = mutator_fn
+        self.signals = _MutationWorkerSignals()
+
+    def run(self) -> None:
+        try:
+            result = self.mutator_fn(self.base_task)
+        except Exception:
+            result = None
+        try:
+            self.signals.finished.emit(self.request_id, result)
+        except RuntimeError:
+            pass
+
+
+def _due_task_to_base_spec(due_task: DueTask) -> BaseTaskSpec:
+    return BaseTaskSpec(
+        domain=due_task.concept.domain,
+        topic=due_task.concept.topic,
+        concept=due_task.concept.name,
+        task_type=due_task.task.task_type.value,
+        title=due_task.task.title,
+        prompt=due_task.task.prompt,
+        expected_minutes=due_task.task.expected_minutes,
+        success_criteria=due_task.task.success_criteria,
+    )
 
 
 class ReviewState(StrEnum):
@@ -59,11 +105,17 @@ class ReviewPage(QWidget):
         review_service: ReviewService | None = None,
         *,
         now_provider: Callable[[], datetime] = utc_now,
+        mutator_fn: Callable[[BaseTaskSpec], MutatedTask | None] | None = mutate_task,
+        enable_mutation: bool = True,
+        thread_pool: QThreadPool | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._review_service = review_service
         self._now_provider = now_provider
+        self._mutator_fn = mutator_fn
+        self._enable_mutation = enable_mutation and mutator_fn is not None
+        self._thread_pool = thread_pool if thread_pool is not None else QThreadPool.globalInstance()
 
         self._due_tasks: list[DueTask] = []
         self._current_index: int = 0
@@ -72,6 +124,8 @@ class ReviewPage(QWidget):
         self._elapsed_seconds: int = 0
         self._is_paused: bool = False
         self._is_submitting: bool = False
+        self._is_mutating: bool = False
+        self._active_mutation_request_id: int = 0
 
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
@@ -130,6 +184,11 @@ class ReviewPage(QWidget):
         header_row.addWidget(self.queue_label)
         header_row.addStretch(1)
 
+        self.use_original_button = QPushButton("Use Original")
+        self.use_original_button.setObjectName("useOriginalButton")
+        self.use_original_button.setVisible(False)
+        header_row.addWidget(self.use_original_button)
+
         self.refresh_button = QPushButton("Refresh Queue")
         header_row.addWidget(self.refresh_button)
         root.addLayout(header_row)
@@ -173,8 +232,17 @@ class ReviewPage(QWidget):
         self.due_info_label.setFont(due_font)
         self.due_info_label.setStyleSheet("color: #ffb74d;")
 
+        self.variant_badge_label = QLabel("")
+        self.variant_badge_label.setObjectName("variantBadgeLabel")
+        badge_font = self.variant_badge_label.font()
+        badge_font.setPointSize(badge_font.pointSize())
+        badge_font.setBold(True)
+        self.variant_badge_label.setFont(badge_font)
+        self.variant_badge_label.setStyleSheet("color: #b0bec5;")
+
         meta_row.addWidget(self.task_type_label)
         meta_row.addWidget(self.task_title_label, stretch=1)
+        meta_row.addWidget(self.variant_badge_label)
         meta_row.addWidget(self.concept_label)
         meta_row.addWidget(self.due_info_label)
         task_layout.addLayout(meta_row)
@@ -321,6 +389,7 @@ class ReviewPage(QWidget):
 
     def _connect_signals(self) -> None:
         self.refresh_button.clicked.connect(self.refresh)
+        self.use_original_button.clicked.connect(self._on_use_original)
         self.start_button.clicked.connect(self._on_start_timer)
         self.pause_resume_button.clicked.connect(self._on_toggle_pause)
         self.finish_button.clicked.connect(self._on_finish_early)
@@ -371,6 +440,8 @@ class ReviewPage(QWidget):
             self.refresh()
 
     def _apply_empty_state(self, message: str, *, is_error: bool = False) -> None:
+        self._active_mutation_request_id += 1
+        self._is_mutating = False
         self._timer.stop()
         self._state = ReviewState.EMPTY
         self._remaining_seconds = 0
@@ -381,12 +452,14 @@ class ReviewPage(QWidget):
         self.queue_label.setText("0 due tasks")
         self.task_type_label.setText("")
         self.task_title_label.setText("No due tasks")
+        self.variant_badge_label.setText("")
         self.concept_label.setText("")
         self.due_info_label.setText("")
         self.prompt_view.clear()
         self.criteria_view.clear()
         self.criteria_heading.setVisible(False)
         self.criteria_view.setVisible(False)
+        self.use_original_button.setVisible(False)
         self.timer_label.setText("00:00")
         self.feedback_input.clear()
         self.next_review_label.setText("")
@@ -395,6 +468,7 @@ class ReviewPage(QWidget):
         self._show_status(message, is_error=is_error)
 
     def _enter_ready_state(self, due_task: DueTask) -> None:
+        self._active_mutation_request_id += 1
         self._timer.stop()
         self._state = ReviewState.READY
         self._remaining_seconds = due_task.task.expected_minutes * 60
@@ -408,7 +482,6 @@ class ReviewPage(QWidget):
             f"({remaining_count} remaining)"
         )
         self.task_type_label.setText(f"[{due_task.task.task_type.value}]")
-        self.task_title_label.setText(due_task.task.title)
         self.concept_label.setText(
             f"{due_task.concept.domain} / {due_task.concept.topic} — {due_task.concept.name}"
         )
@@ -420,7 +493,6 @@ class ReviewPage(QWidget):
         else:
             self.due_info_label.setText(f"Due {due_text}")
 
-        self.prompt_view.setPlainText(due_task.task.prompt)
         self.criteria_view.setPlainText(due_task.task.success_criteria)
         self.criteria_heading.setVisible(False)
         self.criteria_view.setVisible(False)
@@ -430,8 +502,78 @@ class ReviewPage(QWidget):
         self.feedback_input.clear()
         self.next_review_label.setText("")
 
+        if self._enable_mutation and self._mutator_fn is not None:
+            self._start_mutation_request(due_task)
+        else:
+            self._show_original_task(due_task)
+
+    def _start_mutation_request(self, due_task: DueTask) -> None:
+        assert self._mutator_fn is not None
+        request_id = self._active_mutation_request_id
+        self._is_mutating = True
+
+        # Defer unmutated prompt body while loading so the user isn't spoiled.
+        self.task_title_label.setText("Loading mutated task...")
+        self.prompt_view.setPlainText("Mutating task...")
+        self.variant_badge_label.setText("Mutating...")
+        self.variant_badge_label.setStyleSheet("color: #ffb74d;")
+        self.use_original_button.setVisible(True)
+        self.use_original_button.setEnabled(True)
+
+        self._sync_controls()
+        self._show_status("Mutating task...", is_error=False)
+
+        worker = _MutationWorker(
+            request_id=request_id,
+            base_task=_due_task_to_base_spec(due_task),
+            mutator_fn=self._mutator_fn,
+        )
+        worker.signals.finished.connect(self._on_mutation_finished)
+        self._thread_pool.start(worker)
+
+    def _on_mutation_finished(
+        self, request_id: int, result: MutatedTask | None
+    ) -> None:
+        if request_id != self._active_mutation_request_id:
+            return
+        due_task = self.current_due_task
+        if due_task is None or self._state != ReviewState.READY:
+            return
+
+        if result is not None:
+            self._show_mutated_task(due_task, result)
+        else:
+            self._show_original_task(due_task)
+
+    def _show_mutated_task(self, due_task: DueTask, mutated: MutatedTask) -> None:
+        self._is_mutating = False
+        self.task_title_label.setText(mutated.title)
+        self.prompt_view.setPlainText(mutated.prompt)
+        # Always lock success criteria to the SQLite base task.
+        self.criteria_view.setPlainText(due_task.task.success_criteria)
+        self.variant_badge_label.setText(f"Mutated · {mutated.mutation_axis}")
+        self.variant_badge_label.setStyleSheet("color: #4dd0e1;")
+        self.use_original_button.setVisible(False)
         self._sync_controls()
         self._show_status("Ready. Start the timer when you begin recall.", is_error=False)
+
+    def _show_original_task(self, due_task: DueTask) -> None:
+        self._is_mutating = False
+        self.task_title_label.setText(due_task.task.title)
+        self.prompt_view.setPlainText(due_task.task.prompt)
+        self.criteria_view.setPlainText(due_task.task.success_criteria)
+        self.variant_badge_label.setText("Original")
+        self.variant_badge_label.setStyleSheet("color: #b0bec5;")
+        self.use_original_button.setVisible(False)
+        self._sync_controls()
+        self._show_status("Ready. Start the timer when you begin recall.", is_error=False)
+
+    def _on_use_original(self) -> None:
+        self._active_mutation_request_id += 1
+        due_task = self.current_due_task
+        if due_task is None or self._state != ReviewState.READY:
+            return
+        self._show_original_task(due_task)
 
     def _sync_controls(self) -> None:
         state = self._state
@@ -439,7 +581,10 @@ class ReviewPage(QWidget):
             self._review_service is not None
             and state in (ReviewState.EMPTY, ReviewState.READY, ReviewState.COMPLETED)
         )
-        self.start_button.setEnabled(state == ReviewState.READY)
+        self.start_button.setEnabled(state == ReviewState.READY and not self._is_mutating)
+        self.use_original_button.setEnabled(
+            state == ReviewState.READY and self._is_mutating
+        )
         self.pause_resume_button.setEnabled(state == ReviewState.IN_PROGRESS)
         self.finish_button.setEnabled(state == ReviewState.IN_PROGRESS)
 

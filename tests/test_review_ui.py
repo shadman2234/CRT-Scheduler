@@ -40,7 +40,11 @@ def review_env(
 def _make_page(
     service: ReviewService, clock: dict[str, datetime]
 ) -> ReviewPage:
-    return ReviewPage(review_service=service, now_provider=lambda: clock["now"])
+    return ReviewPage(
+        review_service=service,
+        now_provider=lambda: clock["now"],
+        enable_mutation=False,
+    )
 
 
 def _tick(page: ReviewPage, seconds: int) -> None:
@@ -67,7 +71,11 @@ def test_review_ui_does_not_import_sqlite_or_fsrs() -> None:
     assert "sqlite3" not in imported_roots
     assert "fsrs" not in imported_roots
     assert not any(m.startswith("crt.scheduling") for m in imported_modules)
-    assert not any(m.startswith("crt.services") and "review_service" not in m for m in imported_modules)
+    assert not any(
+        m.startswith("crt.services")
+        and not any(allowed in m for allowed in ("review_service", "mutator"))
+        for m in imported_modules
+    )
 
 
 # ------------------------------------------------ Empty due-task queue
