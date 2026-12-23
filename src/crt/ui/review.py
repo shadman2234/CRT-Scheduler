@@ -20,7 +20,11 @@ from PySide6.QtWidgets import (
 
 from crt.models import DueTask, ReviewRating, utc_now
 from crt.repositories.sqlite_repository import RepositoryError
-from crt.services.review_service import ReviewService, ReviewServiceError
+from crt.services.review_service import (
+    ReviewService,
+    ReviewServiceError,
+    pack_review_session,
+)
 
 
 class ReviewState(StrEnum):
@@ -286,7 +290,7 @@ class ReviewPage(QWidget):
             btn.setFont(btn_font)
             btn.setStyleSheet(
                 f"QPushButton {{ background-color: {rating_colors[rating_key]}; "
-                "color: white; border-radius: 6px; padding: 6px; }} "
+                "color: white; border-radius: 6px; padding: 6px; } "
                 "QPushButton:disabled { background-color: #3a3a3a; color: #888888; "
                 "border-radius: 6px; padding: 6px; }"
             )
@@ -341,7 +345,13 @@ class ReviewPage(QWidget):
 
         try:
             now = self._now_provider()
-            self._due_tasks = self._review_service.get_due_tasks(as_of=now)
+            all_due = self._review_service.get_due_tasks(as_of=now)
+            plan = pack_review_session(
+                all_due,
+                scheduler=self._review_service.scheduler,
+                as_of=now,
+            )
+            self._due_tasks = list(plan.session_items)
         except (RepositoryError, ReviewServiceError, ValueError) as exc:
             self._due_tasks = []
             self._current_index = 0

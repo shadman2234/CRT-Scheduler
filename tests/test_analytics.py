@@ -108,7 +108,10 @@ def test_empty_database_returns_zeroed_dashboard_and_weekly_analytics(
     analytics_page = AnalyticsPage(analytics_service, now_provider=lambda: NOW)
     try:
         assert dash_page.total_active_value.text() == "0"
-        assert dash_page.remaining_time_value.text() == "0 min"
+        assert (
+            dash_page.remaining_time_value.text()
+            == "Today's Session: 0 min (0 tasks)\nTotal Backlog: 0 min (0 tasks)"
+        )
         assert analytics_page.total_reviews_value.text() == "0"
         assert analytics_page.daily_table.rowCount() == 7
         assert analytics_page.topic_table.rowCount() == 0
@@ -307,7 +310,10 @@ def test_dashboard_and_analytics_refresh_automatically_after_review(
         window.dashboard_page.refresh()
         assert window.dashboard_page.total_active_value.text() == "1"
         assert window.dashboard_page.completed_today_value.text() == "0"
-        assert window.dashboard_page.remaining_time_value.text() == "12 min"
+        assert (
+            window.dashboard_page.remaining_time_value.text()
+            == "Today's Session: 12 min (1 tasks)\nTotal Backlog: 12 min (1 tasks)"
+        )
 
         # Complete a review via ReviewPage; Dashboard & Analytics should auto-refresh.
         window.navigate_to("Review")
@@ -316,7 +322,10 @@ def test_dashboard_and_analytics_refresh_automatically_after_review(
         window.review_page.easy_button.click()
 
         assert window.dashboard_page.completed_today_value.text() == "1"
-        assert window.dashboard_page.remaining_time_value.text() == "0 min"
+        assert (
+            window.dashboard_page.remaining_time_value.text()
+            == "Today's Session: 0 min (0 tasks)\nTotal Backlog: 0 min (0 tasks)"
+        )
         assert window.analytics_page.total_reviews_value.text() == "1"
         assert window.analytics_page.topic_table.rowCount() == 1
     finally:

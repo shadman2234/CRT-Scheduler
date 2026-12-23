@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from crt.analytics.weekly import AnalyticsService
 from crt.models import DashboardSummary, utc_now
 from crt.repositories.sqlite_repository import RepositoryError
+from crt.services.review_service import pack_review_session
 
 
 class DashboardPage(QWidget):
@@ -150,12 +151,21 @@ class DashboardPage(QWidget):
         if self._analytics_service is None:
             return
         try:
-            summary = self._analytics_service.get_dashboard_summary(now=self._now_provider())
+            now = self._now_provider()
+            summary = self._analytics_service.get_dashboard_summary(now=now)
+            due_tasks = self._analytics_service._repository.get_due_tasks(as_of=now)
+            plan = pack_review_session(due_tasks, as_of=now)
         except (RepositoryError, ValueError) as exc:
             self._show_status(f"Could not load dashboard metrics: {exc}", is_error=True)
             return
 
-        self._apply_summary(summary)
+        self._apply_summary(
+            summary,
+            session_minutes=plan.session_minutes,
+            session_count=plan.session_count,
+            total_backlog_minutes=plan.total_backlog_minutes,
+            total_backlog_count=plan.total_backlog_count,
+        )
         if summary.total_active_tasks == 0:
             self._show_status(
                 "No active tasks yet. Create tasks in the Tasks tab to get started.",
@@ -164,7 +174,15 @@ class DashboardPage(QWidget):
         else:
             self._show_status("", is_error=False)
 
-    def _apply_summary(self, summary: DashboardSummary) -> None:
+    def _apply_summary(
+        self,
+        summary: DashboardSummary,
+        *,
+        session_minutes: int = 0,
+        session_count: int = 0,
+        total_backlog_minutes: int = 0,
+        total_backlog_count: int = 0,
+    ) -> None:
         self.total_active_value.setText(str(summary.total_active_tasks))
         self.src_acr_value.setText(
             f'<span style="color:#26c6da;">SRC: {summary.src_active_count}</span>'
@@ -174,7 +192,10 @@ class DashboardPage(QWidget):
         self.due_today_value.setText(str(summary.due_today_count))
         self.overdue_value.setText(str(summary.overdue_count))
         self.completed_today_value.setText(str(summary.reviews_completed_today))
-        self.remaining_time_value.setText(f"{summary.estimated_remaining_minutes} min")
+        self.remaining_time_value.setText(
+            f"Today's Session: {session_minutes} min ({session_count} tasks)\n"
+            f"Total Backlog: {total_backlog_minutes} min ({total_backlog_count} tasks)"
+        )
 
     def _show_status(self, message: str, *, is_error: bool) -> None:
         self.status_label.setText(message)

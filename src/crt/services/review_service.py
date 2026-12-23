@@ -6,6 +6,8 @@ review completion across `SQLiteRepository` and `FSRSScheduler`.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
 from crt.models import (
@@ -39,6 +41,88 @@ class ReviewServiceError(Exception):
 
 class ReviewValidationError(ReviewServiceError, ValueError):
     """Raised when review or card-initialization inputs violate business rules."""
+
+
+@dataclass(frozen=True, slots=True)
+class SessionPlan:
+    """Read-only packed review session alongside total due backlog."""
+
+    session_items: tuple[DueTask, ...]
+    session_minutes: int
+    session_count: int
+    total_backlog_minutes: int
+    total_backlog_count: int
+
+
+def _card_retrievability(
+    item: DueTask,
+    scheduler: FSRSScheduler,
+    as_of: datetime,
+) -> float:
+    card = scheduler.deserialize_card(item.fsrs_data)
+    return float(scheduler.fsrs_scheduler.get_card_retrievability(card, current_datetime=as_of))
+
+
+def pack_review_session(
+    due_items: Sequence[DueTask],
+    budget_minutes: int = 60,
+    allow_overflow_minutes: int = 5,
+    *,
+    scheduler: FSRSScheduler | None = None,
+    as_of: datetime | None = None,
+) -> SessionPlan:
+    """Read-only greedy session packer; never mutates `due_at` in SQLite.
+
+    - Tier 1 (`last_reviewed_at is not None`): lowest FSRS retrievability, tie-break oldest `due_at`.
+    - Tier 2 (`last_reviewed_at is None`): oldest `due_at`, tie-break lowest `task.id`.
+    - Packs while `used + expected_minutes <= budget_minutes`, allowing up to
+      `+allow_overflow_minutes` on one item. If empty and the first item exceeds
+      the budget, it is still included.
+    """
+    active_scheduler = scheduler if scheduler is not None else FSRSScheduler()
+    now_utc = utc_now() if as_of is None else ensure_utc(as_of)
+
+    tier_1 = [item for item in due_items if item.last_reviewed_at is not None]
+    tier_2 = [item for item in due_items if item.last_reviewed_at is None]
+
+    tier_1.sort(
+        key=lambda item: (
+            _card_retrievability(item, active_scheduler, now_utc),
+            item.due_at,
+            item.task.id,
+        )
+    )
+    tier_2.sort(key=lambda item: (item.due_at, item.task.id))
+
+    ordered = tier_1 + tier_2
+    session_items: list[DueTask] = []
+    used_minutes = 0
+    overflow_used = False
+
+    for item in ordered:
+        minutes = item.task.expected_minutes
+        if used_minutes + minutes <= budget_minutes:
+            session_items.append(item)
+            used_minutes += minutes
+        elif not session_items:
+            session_items.append(item)
+            used_minutes += minutes
+            overflow_used = True
+        elif not overflow_used and used_minutes + minutes <= budget_minutes + allow_overflow_minutes:
+            session_items.append(item)
+            used_minutes += minutes
+            overflow_used = True
+        else:
+            break
+
+    total_backlog_minutes = sum(item.task.expected_minutes for item in due_items)
+    return SessionPlan(
+        session_items=tuple(session_items),
+        session_minutes=used_minutes,
+        session_count=len(session_items),
+        total_backlog_minutes=total_backlog_minutes,
+        total_backlog_count=len(due_items),
+    )
 
 
 def _validate_positive_id(value: int, field_name: str) -> int:

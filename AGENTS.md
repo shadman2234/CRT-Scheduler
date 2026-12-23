@@ -78,6 +78,14 @@ Rules:
 7. Explain meaningful SWE decisions concisely, especially dependency direction, tradeoffs, and testability.
 8. If requirements are ambiguous, choose a reversible low-risk default and state the assumption; ask before destructive changes.
 
+## Local LLM environment (Ollama)
+- Already set up and verified locally — do not re-check, re-pull, or hard-code `D:\Ollama\models` in source files.
+- Model: `qwen3:14b` (9.3 GB on disk, ~9.6 GB in VRAM, 100% GPU on RTX 4070 Super 12 GB)
+- Endpoint: `http://localhost:11434/api/generate`
+- Models path: `D:\Ollama\models` (via `OLLAMA_MODELS`)
+- Default request settings: `stream: false`, `format: "json"`, `keep_alive: "15m"`, `options: { "num_ctx": 4096, "temperature": 0.3 }`
+- Prefix generation prompts with `/no_think` unless reasoning is explicitly needed.
+
 ## Suggested delivery sequence
 1. Minimal PySide6 application shell and navigation.
 2. Domain models and SQLite schema/repository.
