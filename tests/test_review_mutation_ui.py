@@ -386,3 +386,38 @@ def test_use_original_bypass_and_stale_callback_ignored(env) -> None:
         release_worker.set()
         page.close()
         page.deleteLater()
+
+
+def test_optional_mutation_hint_is_forwarded_to_mutator(env) -> None:
+    repo, service, clock = env
+    _create_and_review(
+        repo,
+        service,
+        task_type=TaskType.SRC,
+        title="Original BST",
+        prompt="Original BST prompt.",
+        criteria="BST criteria.",
+        ratings=[ReviewRating.GOOD, ReviewRating.GOOD],
+    )
+
+    received_hints: list[str | None] = []
+
+    def capturing_mutator(
+        spec: BaseTaskSpec, *, mutation_hint: str | None = None
+    ) -> MutatedTask:
+        received_hints.append(mutation_hint)
+        return _make_mutated(spec, title="Hinted BST")
+
+    page = ReviewPage(
+        review_service=service,
+        now_provider=lambda: clock["now"],
+        mutator_fn=capturing_mutator,
+        confirm_mutation=lambda _count: (True, "make the violation in the right subtree"),
+    )
+    try:
+        _wait_until(lambda: page.variant_badge_label.text() == "Mutated · topology")
+        assert received_hints == ["make the violation in the right subtree"]
+        assert page.task_title_label.text() == "Hinted BST"
+    finally:
+        page.close()
+        page.deleteLater()

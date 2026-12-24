@@ -6,14 +6,15 @@ from collections.abc import Callable
 from datetime import datetime
 from enum import StrEnum
 import logging
+import re
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
+    QDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
@@ -46,17 +47,24 @@ class _MutationWorker(QRunnable):
         self,
         request_id: int,
         base_task: BaseTaskSpec,
-        mutator_fn: Callable[[BaseTaskSpec], MutatedTask | None],
+        mutator_fn: Callable[..., MutatedTask | None],
+        mutation_hint: str | None = None,
     ) -> None:
         super().__init__()
         self.request_id = request_id
         self.base_task = base_task
         self.mutator_fn = mutator_fn
+        self.mutation_hint = mutation_hint
         self.signals = _MutationWorkerSignals()
 
     def run(self) -> None:
         try:
-            result = self.mutator_fn(self.base_task)
+            if self.mutation_hint:
+                result = self.mutator_fn(
+                    self.base_task, mutation_hint=self.mutation_hint
+                )
+            else:
+                result = self.mutator_fn(self.base_task)
         except Exception:
             result = None
         try:
@@ -88,6 +96,30 @@ class ReviewState(StrEnum):
     COMPLETED = "completed"
 
 
+_HINT_MARKER_RE = re.compile(r"(?:^|\s+)(\d+)\s*\.\s*")
+
+
+def parse_numbered_hints(notes: str | None) -> list[str]:
+    """Parse sequential numbered hint items from freeform notes.
+
+    Supports both multi-line lists (`1. first\\n2. second`) and inline items
+    (`1 .first  2. second`). Returns an empty list if no numbered items exist.
+    """
+    if not notes or not isinstance(notes, str):
+        return []
+    matches = list(_HINT_MARKER_RE.finditer(notes))
+    if not matches:
+        return []
+
+    hints: list[str] = []
+    for idx, match in enumerate(matches):
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(notes)
+        item = notes[match.end() : end].strip()
+        if item:
+            hints.append(item)
+    return hints
+
+
 def format_countdown(seconds: int) -> str:
     """Format non-negative seconds as MM:SS."""
     clamped = max(0, seconds)
@@ -110,9 +142,9 @@ class ReviewPage(QWidget):
         review_service: ReviewService | None = None,
         *,
         now_provider: Callable[[], datetime] = utc_now,
-        mutator_fn: Callable[[BaseTaskSpec], MutatedTask | None] | None = mutate_task,
+        mutator_fn: Callable[..., MutatedTask | None] | None = mutate_task,
         enable_mutation: bool = True,
-        confirm_mutation: Callable[[int], bool] | None = None,
+        confirm_mutation: Callable[[int], bool | tuple[bool, str | None]] | None = None,
         thread_pool: QThreadPool | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -133,6 +165,8 @@ class ReviewPage(QWidget):
         self._is_submitting: bool = False
         self._is_mutating: bool = False
         self._active_mutation_request_id: int = 0
+        self._available_hints: list[str] = []
+        self._hint_count: int = 0
 
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
@@ -281,6 +315,21 @@ class ReviewPage(QWidget):
         )
         task_layout.addWidget(self.prompt_view, stretch=3)
 
+        self.show_hint_button = QPushButton("Show Hint")
+        self.show_hint_button.setObjectName("showHintButton")
+        self.show_hint_button.setVisible(False)
+        hint_row = QHBoxLayout()
+        hint_row.addWidget(self.show_hint_button)
+        hint_row.addStretch(1)
+        task_layout.addLayout(hint_row)
+
+        self.hints_label = QLabel("")
+        self.hints_label.setObjectName("hintsLabel")
+        self.hints_label.setWordWrap(True)
+        self.hints_label.setStyleSheet("color: #ffe082; font-size: 13pt; padding: 4px 2px;")
+        self.hints_label.setVisible(False)
+        task_layout.addWidget(self.hints_label)
+
         self.criteria_heading = QLabel("Success Criteria:")
         criteria_label_font = self.criteria_heading.font()
         criteria_label_font.setPointSize(criteria_label_font.pointSize() + 2)
@@ -419,6 +468,7 @@ class ReviewPage(QWidget):
         self.start_button.clicked.connect(self._on_start_timer)
         self.pause_resume_button.clicked.connect(self._on_toggle_pause)
         self.finish_button.clicked.connect(self._on_finish_early)
+        self.show_hint_button.clicked.connect(self._on_show_hint)
         self.skip_task_button.clicked.connect(self._on_skip_task)
         self.next_task_button.clicked.connect(self._on_next_task)
 
@@ -462,13 +512,15 @@ class ReviewPage(QWidget):
         self._enter_ready_state(self._due_tasks[0])
 
     def refresh_if_idle(self) -> None:
-        """Reload due tasks only when no active review is in progress."""
-        if self._state in (ReviewState.EMPTY, ReviewState.READY):
+        """Reload due tasks when idle or after the current task has been completed."""
+        if self._state in (ReviewState.EMPTY, ReviewState.READY, ReviewState.COMPLETED):
             self.refresh()
 
     def _apply_empty_state(self, message: str, *, is_error: bool = False) -> None:
         self._active_mutation_request_id += 1
         self._is_mutating = False
+        self._available_hints = []
+        self._hint_count = 0
         self._timer.stop()
         self._state = ReviewState.EMPTY
         self._remaining_seconds = 0
@@ -487,6 +539,10 @@ class ReviewPage(QWidget):
         self.criteria_view.clear()
         self.criteria_heading.setVisible(False)
         self.criteria_view.setVisible(False)
+        self.show_hint_button.setVisible(False)
+        self.show_hint_button.setText("Show Hint")
+        self.hints_label.clear()
+        self.hints_label.setVisible(False)
         self.use_original_button.setVisible(False)
         self.timer_label.setText("00:00")
         self.feedback_input.clear()
@@ -503,6 +559,8 @@ class ReviewPage(QWidget):
         self._elapsed_seconds = 0
         self._is_paused = False
         self._is_submitting = False
+        self._available_hints = []
+        self._hint_count = 0
 
         remaining_count = len(self._due_tasks) - self._current_index
         self.queue_label.setText(
@@ -525,41 +583,93 @@ class ReviewPage(QWidget):
         self.criteria_view.setPlainText(due_task.task.success_criteria)
         self.criteria_heading.setVisible(False)
         self.criteria_view.setVisible(False)
+        self.hints_label.clear()
+        self.hints_label.setVisible(False)
+        self.show_hint_button.setText("Show Hint")
 
         self.timer_label.setText(format_countdown(self._remaining_seconds))
         self.pause_resume_button.setText("Pause")
         self.feedback_input.clear()
         self.next_review_label.setText("")
 
-        if self._enable_mutation and self._mutator_fn is not None and self._review_service is not None:
+        history = []
+        if self._review_service is not None:
             try:
                 history = self._review_service.get_review_history(due_task.task.id)
             except (RepositoryError, ReviewServiceError, LookupError, ValueError):
                 history = []
 
+        for record in reversed(history):
+            parsed_hints = parse_numbered_hints(record.feedback)
+            if parsed_hints:
+                self._available_hints = parsed_hints
+                break
+
+        self.show_hint_button.setVisible(bool(self._available_hints))
+
+        if self._enable_mutation and self._mutator_fn is not None and self._review_service is not None:
             if is_eligible_for_mutation(due_task.task, history):
-                should_mutate = (
+                decision = (
                     self._confirm_mutation(len(history))
                     if self._confirm_mutation is not None
                     else self._prompt_mutation_confirmation(len(history))
                 )
+                if isinstance(decision, tuple):
+                    should_mutate, mutation_hint = decision
+                else:
+                    should_mutate, mutation_hint = bool(decision), None
                 if should_mutate:
-                    self._start_mutation_request(due_task)
+                    self._start_mutation_request(due_task, mutation_hint=mutation_hint)
                     return
 
         self._show_original_task(due_task)
 
-    def _prompt_mutation_confirmation(self, review_count: int) -> bool:
-        reply = QMessageBox.question(
-            self,
-            "Mutate Task",
-            f"This task has been reviewed {review_count} times, would you like to mutate the task?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        return reply == QMessageBox.StandardButton.Yes
+    def _prompt_mutation_confirmation(
+        self, review_count: int
+    ) -> tuple[bool, str | None]:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Mutate Task")
+        dialog.setMinimumWidth(480)
 
-    def _start_mutation_request(self, due_task: DueTask) -> None:
+        layout = QVBoxLayout(dialog)
+        layout.setSpacing(10)
+
+        prompt_label = QLabel(
+            f"This task has been reviewed {review_count} times.\n"
+            "Would you like to mutate the task?"
+        )
+        prompt_label.setWordWrap(True)
+        layout.addWidget(prompt_label)
+
+        hint_label = QLabel("Optional mutation hint:")
+        layout.addWidget(hint_label)
+
+        hint_input = QLineEdit()
+        hint_input.setObjectName("mutationHintInput")
+        hint_input.setPlaceholderText(
+            "e.g., use a right-skewed tree, test duplicate keys, different base rate..."
+        )
+        layout.addWidget(hint_input)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        keep_button = QPushButton("Keep Original")
+        mutate_button = QPushButton("Mutate")
+        keep_button.setDefault(True)
+        keep_button.clicked.connect(dialog.reject)
+        mutate_button.clicked.connect(dialog.accept)
+        buttons.addWidget(keep_button)
+        buttons.addWidget(mutate_button)
+        layout.addLayout(buttons)
+
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            cleaned = hint_input.text().strip()
+            return True, (cleaned or None)
+        return False, None
+
+    def _start_mutation_request(
+        self, due_task: DueTask, *, mutation_hint: str | None = None
+    ) -> None:
         assert self._mutator_fn is not None
         request_id = self._active_mutation_request_id
         self._is_mutating = True
@@ -579,6 +689,7 @@ class ReviewPage(QWidget):
             request_id=request_id,
             base_task=_due_task_to_base_spec(due_task),
             mutator_fn=self._mutator_fn,
+            mutation_hint=mutation_hint,
         )
         worker.signals.finished.connect(self._on_mutation_finished)
         self._thread_pool.start(worker)
@@ -657,9 +768,23 @@ class ReviewPage(QWidget):
         self.finish_button.setEnabled(state == ReviewState.IN_PROGRESS)
 
         can_grade = state == ReviewState.GRADING and not self._is_submitting
-        for button in self.rating_buttons.values():
-            button.setEnabled(can_grade)
-        self.feedback_input.setEnabled(can_grade)
+        for rating, button in self.rating_buttons.items():
+            if rating == ReviewRating.EASY and self._hint_count >= 1:
+                button.setEnabled(False)
+            else:
+                button.setEnabled(can_grade)
+        self.feedback_input.setEnabled(
+            state in (ReviewState.IN_PROGRESS, ReviewState.GRADING)
+            and not self._is_submitting
+        )
+        can_hint = (
+            bool(self._available_hints)
+            and self._hint_count < len(self._available_hints)
+            and self._hint_count < 2
+            and state in (ReviewState.READY, ReviewState.IN_PROGRESS, ReviewState.GRADING)
+            and not self._is_submitting
+        )
+        self.show_hint_button.setEnabled(can_hint)
         self.skip_task_button.setEnabled(
             state in (ReviewState.READY, ReviewState.IN_PROGRESS, ReviewState.GRADING)
             and not self._is_submitting
@@ -712,6 +837,41 @@ class ReviewPage(QWidget):
                 "Target time reached. Click Finish Early when ready to grade.",
                 is_error=False,
             )
+
+    def _on_show_hint(self) -> None:
+        if (
+            not self._available_hints
+            or self._hint_count >= 2
+            or self._state not in (ReviewState.READY, ReviewState.IN_PROGRESS, ReviewState.GRADING)
+            or self._is_submitting
+        ):
+            return
+
+        self._hint_count += 1
+        revealed = self._available_hints[: self._hint_count]
+        self.hints_label.setText(
+            "\n".join(f"{idx}. {text}" for idx, text in enumerate(revealed, start=1))
+        )
+        self.hints_label.setVisible(True)
+
+        if self._hint_count == 1:
+            if len(self._available_hints) >= 2:
+                self.show_hint_button.setText("More Hint")
+            else:
+                self.show_hint_button.setVisible(False)
+            self._sync_controls()
+            return
+
+        # 2nd hint click: hide button and automatically rate the card as Hard.
+        self.show_hint_button.setVisible(False)
+        if self._state != ReviewState.GRADING:
+            self._timer.stop()
+            self._is_paused = False
+            self._state = ReviewState.GRADING
+            self.criteria_heading.setVisible(True)
+            self.criteria_view.setVisible(True)
+        self._sync_controls()
+        self._on_submit_rating(ReviewRating.HARD)
 
     def _on_finish_early(self) -> None:
         if self._state != ReviewState.IN_PROGRESS:

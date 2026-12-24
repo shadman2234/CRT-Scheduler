@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import sys
 from pathlib import Path
 
@@ -36,6 +37,10 @@ def build_application_window(
 
 
 def main() -> int:
+    if sys.platform == "win32":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "CRT.Scheduler.Desktop.1"
+        )
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
@@ -90,7 +95,7 @@ def main() -> int:
 
     window, repository = build_application_window()
     try:
-        window.showFullScreen()
+        window.showMaximized()
         return app.exec()
     finally:
         repository.close()

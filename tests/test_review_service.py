@@ -24,6 +24,24 @@ from crt.repositories import (
     open_connection,
 )
 from crt.scheduling import FSRSScheduler
+from crt.scheduling.fsrs_scheduler import (
+    DEFAULT_LEARNING_STEPS,
+    DEFAULT_MIN_INTERVAL_DAYS,
+    DEFAULT_RELEARNING_STEPS,
+)
+
+
+def _make_ref_scheduler() -> Scheduler:
+    return Scheduler(
+        enable_fuzzing=False,
+        learning_steps=DEFAULT_LEARNING_STEPS,
+        relearning_steps=DEFAULT_RELEARNING_STEPS,
+    )
+
+
+def _apply_floor(due_at: datetime, reviewed_at: datetime, rating: ReviewRating) -> datetime:
+    floor_due = reviewed_at + timedelta(days=DEFAULT_MIN_INTERVAL_DAYS[rating])
+    return max(due_at, floor_due)
 from crt.services import ReviewService, ReviewValidationError
 
 T0 = datetime(2026, 12, 22, 9, 0, 0, tzinfo=UTC)
@@ -206,13 +224,14 @@ def test_record_review_supports_all_four_ratings_and_matches_fsrs_api(
         feedback=f"Rated {domain_rating.name}",
     )
 
-    ref_scheduler = Scheduler(enable_fuzzing=False)
+    ref_scheduler = _make_ref_scheduler()
     expected_card, _ = ref_scheduler.review_card(
         Card(card_id=task.id, due=T0),
         fsrs_rating,
         review_datetime=review_time,
         review_duration=duration_sec * 1000,
     )
+    expected_card.due = _apply_floor(expected_card.due, review_time, domain_rating)
 
     assert outcome.task == task
     assert outcome.card.due_at == expected_card.due
@@ -252,7 +271,7 @@ def test_src_and_acr_tasks_maintain_independent_cards_and_review_histories(
         created_at=T0,
     )
 
-    ref_scheduler = Scheduler(enable_fuzzing=False)
+    ref_scheduler = _make_ref_scheduler()
     ref_src_card = Card(card_id=src_task.id, due=T0)
     ref_acr_card = Card(card_id=acr_task.id, due=T0)
 
@@ -266,6 +285,7 @@ def test_src_and_acr_tasks_maintain_independent_cards_and_review_histories(
     ref_src_card, _ = ref_scheduler.review_card(
         ref_src_card, Rating.Again, review_datetime=t_src_1, review_duration=900 * 1000
     )
+    ref_src_card.due = _apply_floor(ref_src_card.due, t_src_1, ReviewRating.AGAIN)
 
     # ACR must still be untouched and due at T0 before its own review.
     acr_before = service.get_task_card(acr_task.id)
@@ -278,6 +298,7 @@ def test_src_and_acr_tasks_maintain_independent_cards_and_review_histories(
     ref_acr_card, _ = ref_scheduler.review_card(
         ref_acr_card, Rating.Easy, review_datetime=t_acr_1, review_duration=660 * 1000
     )
+    ref_acr_card.due = _apply_floor(ref_acr_card.due, t_acr_1, ReviewRating.EASY)
 
     # Second review on SRC only when SRC comes due again.
     t_src_2 = src_res_1.card.due_at
@@ -287,6 +308,7 @@ def test_src_and_acr_tasks_maintain_independent_cards_and_review_histories(
     ref_src_card, _ = ref_scheduler.review_card(
         ref_src_card, Rating.Good, review_datetime=t_src_2, review_duration=700 * 1000
     )
+    ref_src_card.due = _apply_floor(ref_src_card.due, t_src_2, ReviewRating.GOOD)
 
     # Verify independent scheduling states match FSRS public API for each card.
     final_src_card = service.get_task_card(src_task.id)

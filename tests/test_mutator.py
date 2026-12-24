@@ -77,7 +77,12 @@ def test_config_schema_wiring_and_locked_fields_preserved(
     fake_client = _FakeClient([payload])
     base = _sample_base_task()
 
-    result = mutate_task(base, recent_variants=["root=50"], client=fake_client)
+    result = mutate_task(
+        base,
+        recent_variants=["root=50"],
+        mutation_hint="use a right-skewed tree",
+        client=fake_client,
+    )
 
     assert len(fake_client.models.calls) == 1
     call = fake_client.models.calls[0]
@@ -89,6 +94,8 @@ def test_config_schema_wiring_and_locked_fields_preserved(
     assert "Contract Lock" in config.system_instruction
     assert "No Spoilers" in config.system_instruction
     assert "root=50" in call["contents"]
+    assert "user_mutation_hint" in call["contents"]
+    assert "use a right-skewed tree" in call["contents"]
 
     assert isinstance(result, MutatedTask)
     assert result.title == "BST Bounds Trace (Root 40)"

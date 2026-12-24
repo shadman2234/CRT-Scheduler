@@ -1179,3 +1179,58 @@ class SQLiteRepository:
         with self._read_transaction() as conn:
             rows = conn.execute(query, params).fetchall()
         return [self._row_to_mutated_task(row) for row in rows]
+
+    def get_health_metrics(
+        self, *, now: datetime | None = None
+    ) -> tuple[int, int, int | None, int]:
+        """Return `(active_count, due_today_count, oldest_untouched_days, orphan_count)`."""
+        now_utc = utc_now() if now is None else ensure_utc(now)
+        local_now = now_utc.astimezone() if now is None else now
+        from datetime import timedelta
+
+        end_local = local_now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        end_utc_iso = format_utc_iso(end_local.astimezone(now_utc.tzinfo))
+
+        with self._read_transaction() as conn:
+            active_count = int(
+                conn.execute("SELECT COUNT(*) FROM tasks WHERE is_active = 1").fetchone()[0]
+            )
+            due_today_count = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM tasks AS t
+                    JOIN fsrs_cards AS fc ON fc.task_id = t.id
+                    WHERE t.is_active = 1
+                      AND fc.due_at < ?
+                    """,
+                    (end_utc_iso,),
+                ).fetchone()[0]
+            )
+            orphan_count = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM tasks AS t
+                    LEFT JOIN fsrs_cards AS fc ON fc.task_id = t.id
+                    WHERE t.is_active = 1
+                      AND fc.due_at IS NULL
+                    """
+                ).fetchone()[0]
+            )
+            oldest_row = conn.execute(
+                """
+                SELECT MIN(fc.last_reviewed_at)
+                FROM tasks AS t
+                JOIN fsrs_cards AS fc ON fc.task_id = t.id
+                WHERE t.is_active = 1
+                  AND fc.last_reviewed_at IS NOT NULL
+                """
+            ).fetchone()
+
+        oldest_days: int | None = None
+        if oldest_row is not None and oldest_row[0] is not None:
+            oldest_dt = parse_utc_iso(str(oldest_row[0]))
+            oldest_days = max(0, (now_utc - oldest_dt).days)
+
+        return active_count, due_today_count, oldest_days, orphan_count

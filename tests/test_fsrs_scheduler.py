@@ -21,6 +21,11 @@ from crt.scheduling import (
     FSRSScheduler,
     SchedulingValidationError,
 )
+from crt.scheduling.fsrs_scheduler import (
+    DEFAULT_LEARNING_STEPS,
+    DEFAULT_MIN_INTERVAL_DAYS,
+    DEFAULT_RELEARNING_STEPS,
+)
 
 T0 = datetime(2026, 12, 22, 9, 0, 0, tzinfo=UTC)
 RATING_PAIRS: list[tuple[ReviewRating, Rating]] = [
@@ -38,7 +43,16 @@ def adapter() -> FSRSScheduler:
 
 @pytest.fixture
 def reference_scheduler() -> Scheduler:
-    return Scheduler(enable_fuzzing=False)
+    return Scheduler(
+        enable_fuzzing=False,
+        learning_steps=DEFAULT_LEARNING_STEPS,
+        relearning_steps=DEFAULT_RELEARNING_STEPS,
+    )
+
+
+def _apply_floor(due_at: datetime, reviewed_at: datetime, rating: ReviewRating) -> datetime:
+    floor_due = reviewed_at + timedelta(days=DEFAULT_MIN_INTERVAL_DAYS[rating])
+    return max(due_at, floor_due)
 
 
 # ------------------------------------------------ Architecture boundaries
@@ -201,6 +215,7 @@ def test_all_four_ratings_match_installed_fsrs_public_api(
         review_datetime=review_time,
         review_duration=duration_sec * 1000,
     )
+    expected_card.due = _apply_floor(expected_card.due, review_time, domain_rating)
 
     assert result_enum == result_int
     assert result_enum.due_at == expected_card.due
@@ -266,6 +281,7 @@ def test_multi_step_review_sequence_matches_installed_fsrs_scheduler(
             review_datetime=review_dt,
             review_duration=duration_sec * 1000,
         )
+        ref_card.due = _apply_floor(ref_card.due, review_dt, domain_rating)
 
         assert state.due_at == ref_card.due
         assert state.last_reviewed_at == ref_card.last_review == review_dt
@@ -291,6 +307,9 @@ def test_schedule_review_converts_non_utc_review_timestamp_to_utc(
         Rating.Good,
         review_datetime=local_review.astimezone(UTC),
         review_duration=600 * 1000,
+    )
+    expected_card.due = _apply_floor(
+        expected_card.due, local_review.astimezone(UTC), ReviewRating.GOOD
     )
 
     assert updated.due_at == expected_card.due

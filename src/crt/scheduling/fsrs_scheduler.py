@@ -7,11 +7,21 @@ calculations. It must not import `sqlite3` or `PySide6`.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fsrs import Card, Rating, Scheduler
 
 from crt.models import CardState, ReviewRating, ensure_utc, utc_now
+
+# Day-scale defaults suited for 10-15 minute cold-recall tasks (no intraday minute steps).
+DEFAULT_LEARNING_STEPS: tuple[timedelta, ...] = ()
+DEFAULT_RELEARNING_STEPS: tuple[timedelta, ...] = ()
+DEFAULT_MIN_INTERVAL_DAYS: dict[ReviewRating, int] = {
+    ReviewRating.AGAIN: 3,
+    ReviewRating.HARD: 3,
+    ReviewRating.GOOD: 3,
+    ReviewRating.EASY: 6,
+}
 
 
 class SchedulingError(Exception):
@@ -76,13 +86,25 @@ class FSRSScheduler:
         scheduler: Scheduler | None = None,
         *,
         enable_fuzzing: bool = False,
+        min_interval_days: dict[ReviewRating, int] | None = None,
     ) -> None:
         if scheduler is not None and not isinstance(scheduler, Scheduler):
             raise SchedulingValidationError("scheduler must be an fsrs.Scheduler instance.")
         if not isinstance(enable_fuzzing, bool):
             raise SchedulingValidationError("enable_fuzzing must be a boolean.")
         self._scheduler = (
-            scheduler if scheduler is not None else Scheduler(enable_fuzzing=enable_fuzzing)
+            scheduler
+            if scheduler is not None
+            else Scheduler(
+                enable_fuzzing=enable_fuzzing,
+                learning_steps=DEFAULT_LEARNING_STEPS,
+                relearning_steps=DEFAULT_RELEARNING_STEPS,
+            )
+        )
+        self._min_interval_days = (
+            dict(min_interval_days)
+            if min_interval_days is not None
+            else dict(DEFAULT_MIN_INTERVAL_DAYS)
         )
 
     @property
@@ -183,6 +205,11 @@ class FSRSScheduler:
             review_duration=duration_ms,
         )
         updated_card.due = ensure_utc(updated_card.due)
+        min_days = self._min_interval_days.get(domain_rating)
+        if min_days is not None:
+            floor_due = reviewed_utc + timedelta(days=min_days)
+            if updated_card.due < floor_due:
+                updated_card.due = floor_due
         last_reviewed_at = (
             ensure_utc(updated_card.last_review)
             if updated_card.last_review is not None

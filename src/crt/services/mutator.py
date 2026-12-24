@@ -63,6 +63,9 @@ No Spoilers:
 - Probability / Math: Supply clean numbers suitable for mental/paper calculation
   and define every event label clearly (e.g., `A = ...`, `B = ...`).
 - Avoid repeating any scenario, numbers, or structures listed in `recent_variants`.
+- If `user_mutation_hint` is provided and non-empty, follow the user's suggested
+  mutation direction while still strictly obeying the contract lock, no-spoilers,
+  and concrete-input rules.
 
 Task-Type Scope:
 - If `task_type` is "SRC" (mental-model tracing, ~5 min): mutate concrete input
@@ -141,6 +144,7 @@ def _resolve_model(model: str | None) -> str:
 def _build_user_prompt(
     base_task: BaseTaskSpec,
     recent_variants: list[str] | None,
+    mutation_hint: str | None = None,
 ) -> str:
     payload: dict[str, object] = {
         "domain": base_task.domain,
@@ -153,6 +157,9 @@ def _build_user_prompt(
         "success_criteria": base_task.success_criteria,
         "recent_variants": list(recent_variants) if recent_variants else [],
     }
+    cleaned_hint = mutation_hint.strip() if isinstance(mutation_hint, str) else ""
+    if cleaned_hint:
+        payload["user_mutation_hint"] = cleaned_hint
     return f"Mutate this base task:\n{json.dumps(payload, ensure_ascii=False)}"
 
 
@@ -196,6 +203,7 @@ def mutate_task(
     base_task: BaseTaskSpec,
     recent_variants: list[str] | None = None,
     *,
+    mutation_hint: str | None = None,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     model: str | None = None,
     client: genai.Client | None = None,
@@ -222,7 +230,7 @@ def mutate_task(
             return None
 
     target_model = _resolve_model(model)
-    user_prompt = _build_user_prompt(base_task, recent_variants)
+    user_prompt = _build_user_prompt(base_task, recent_variants, mutation_hint)
     config = _build_config()
 
     for _attempt in range(max_attempts):

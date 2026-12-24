@@ -385,3 +385,71 @@ def test_failed_review_persistence_shows_error_and_allows_retry(
     finally:
         page.close()
         page.deleteLater()
+
+
+# ------------------------------------------------ Completed task removal from queue
+
+
+def test_completed_task_removed_on_refresh_if_idle_until_due_date(review_env) -> None:
+    repo, service, clock = review_env
+    concept = repo.create_concept(domain="DSA", topic="Graphs", name="DFS", created_at=T0)
+    t1 = service.create_task(
+        concept_id=concept.id,
+        task_type=TaskType.SRC,
+        title="DFS Cycle Detection",
+        prompt="Explain 3-color DFS cycle detection.",
+        expected_minutes=10,
+        success_criteria="Back-edge to GRAY node.",
+        created_at=T0,
+    )
+    t2 = service.create_task(
+        concept_id=concept.id,
+        task_type=TaskType.ACR,
+        title="Topological Sort",
+        prompt="Write Kahn's algorithm.",
+        expected_minutes=12,
+        success_criteria="Tracks in-degrees cleanly.",
+        created_at=T0 + timedelta(minutes=1),
+    )
+
+    page = _make_page(service, clock)
+    try:
+        assert page.current_due_task is not None
+        assert page.current_due_task.task.id == t1.id
+
+        # Complete t1 -> scheduled into the future.
+        page.start_button.click()
+        page.finish_button.click()
+        page.good_button.click()
+        assert page.state == ReviewState.COMPLETED
+
+        t1_card = service.get_task_card(t1.id)
+        assert t1_card is not None
+        assert t1_card.due_at > clock["now"]
+
+        # Returning to Review tab (refresh_if_idle) removes completed t1 and loads t2.
+        page.refresh_if_idle()
+        assert page.state == ReviewState.READY
+        assert page.current_due_task is not None
+        assert page.current_due_task.task.id == t2.id
+        assert t1.id not in [item.task.id for item in page._due_tasks]
+
+        # Complete t2 as well -> refresh_if_idle transitions to EMPTY before either is due.
+        page.start_button.click()
+        page.finish_button.click()
+        page.easy_button.click()
+        assert page.state == ReviewState.COMPLETED
+
+        clock["now"] = t1_card.due_at - timedelta(seconds=1)
+        page.refresh_if_idle()
+        assert page.state == ReviewState.EMPTY
+
+        # Once t1's assigned due date arrives, it reappears in the review queue.
+        clock["now"] = t1_card.due_at
+        page.refresh_if_idle()
+        assert page.state == ReviewState.READY
+        assert page.current_due_task is not None
+        assert page.current_due_task.task.id == t1.id
+    finally:
+        page.close()
+        page.deleteLater()

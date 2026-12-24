@@ -84,6 +84,10 @@ class TaskManagerPage(QWidget):
         self.status_label.setWordWrap(True)
         header_row.addWidget(self.status_label, stretch=2)
 
+        self.open_create_task_button = QPushButton("Create Task")
+        self.open_create_task_button.setObjectName("openCreateTaskButton")
+        header_row.addWidget(self.open_create_task_button)
+
         self.bulk_import_button = QPushButton("Bulk Import")
         self.bulk_import_button.setObjectName("bulkImportButton")
         header_row.addWidget(self.bulk_import_button)
@@ -91,7 +95,9 @@ class TaskManagerPage(QWidget):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self._build_left_pane())
-        splitter.addWidget(self._build_task_form_group())
+        form_group = self._build_task_form_group()
+        form_group.setVisible(False)
+        splitter.addWidget(form_group)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 2)
         root_layout.addWidget(splitter, stretch=1)
@@ -266,6 +272,7 @@ class TaskManagerPage(QWidget):
         self.edit_task_button.clicked.connect(self._on_edit_selected)
         self.archive_task_button.clicked.connect(self._on_archive_selected)
         self.delete_task_button.clicked.connect(self._on_delete_selected)
+        self.open_create_task_button.clicked.connect(self._on_open_create_task)
         self.bulk_import_button.clicked.connect(self._on_bulk_import)
         self.save_task_button.clicked.connect(self._on_save_task)
         self.cancel_edit_button.clicked.connect(self._reset_task_form)
@@ -515,6 +522,7 @@ class TaskManagerPage(QWidget):
         self.task_form_group.setTitle(f"Edit Task #{task.id}")
         self.save_task_button.setText("Save Changes")
         self.cancel_edit_button.setEnabled(True)
+        self.task_form_group.setVisible(True)
 
         concept_idx = self.task_concept_combo.findData(task.concept_id)
         if concept_idx >= 0:
@@ -530,11 +538,17 @@ class TaskManagerPage(QWidget):
         self.task_criteria_input.setPlainText(task.success_criteria)
         self._show_status(f"Editing task #{task.id}.", is_error=False)
 
+    def _on_open_create_task(self) -> None:
+        self._reset_task_form()
+        self.cancel_edit_button.setEnabled(True)
+        self.task_form_group.setVisible(True)
+
     def _reset_task_form(self) -> None:
         self._editing_task_id = None
         self.task_form_group.setTitle("Create Task")
         self.save_task_button.setText("Create Task")
         self.cancel_edit_button.setEnabled(False)
+        self.task_form_group.setVisible(False)
 
         self.task_title_input.clear()
         self.task_minutes_input.setValue(15)

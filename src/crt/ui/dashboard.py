@@ -3,20 +3,25 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QDialog,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from crt.analytics.weekly import AnalyticsService
+from crt.analytics.weekly import AnalyticsService, _local_day_bounds
 from crt.models import DashboardSummary, utc_now
 from crt.repositories.sqlite_repository import RepositoryError
 from crt.services.review_service import pack_review_session
@@ -74,6 +79,17 @@ class DashboardPage(QWidget):
         header.addWidget(self.refresh_button)
         root.addLayout(header)
 
+        self.health_bar_label = QLabel(
+            "Active: 0  |  Due (incl. Overdue): 0  |  Oldest Untouched: —  |  Orphans: 0"
+        )
+        self.health_bar_label.setObjectName("healthBarLabel")
+        self.health_bar_label.setTextFormat(Qt.TextFormat.RichText)
+        self.health_bar_label.setStyleSheet(
+            "color: #b0bec5; font-size: 11pt; padding: 6px 12px; "
+            "background-color: #242424; border: 1px solid #3a3a3a; border-radius: 6px;"
+        )
+        root.addWidget(self.health_bar_label)
+
         self.status_label = QLabel("")
         self.status_label.setObjectName("dashboardStatusLabel")
         self.status_label.setWordWrap(True)
@@ -89,18 +105,28 @@ class DashboardPage(QWidget):
             grid, 0, 1, "SRC / ACR Tasks", accent="#26c6da"
         )
         self.src_acr_value.setTextFormat(Qt.TextFormat.RichText)
-        self.due_today_value = self._add_metric_card(
-            grid, 1, 0, "Due Today", accent="#ffb74d"
+        self.due_today_value, self.view_due_today_button = self._add_metric_card_with_button(
+            grid, 1, 0, "Today's Session Overview", accent="#ffb74d", button_text="View Tasks"
         )
+        self.view_due_today_button.setObjectName("viewDueTodayButton")
+        self.view_due_today_button.clicked.connect(self._on_view_due_today)
+
         self.overdue_value = self._add_metric_card(
             grid, 1, 1, "Overdue Tasks", accent="#ef5350"
         )
-        self.completed_today_value = self._add_metric_card(
-            grid, 2, 0, "Completed Today", accent="#66bb6a"
+
+        self.completed_today_value, self.view_completed_today_button = (
+            self._add_metric_card_with_button(
+                grid, 2, 0, "Completed Today", accent="#66bb6a", button_text="View Tasks"
+            )
         )
-        self.remaining_time_value = self._add_metric_card(
-            grid, 2, 1, "Estimated Remaining Time", accent="#80deea"
+        self.view_completed_today_button.setObjectName("viewCompletedTodayButton")
+        self.view_completed_today_button.clicked.connect(self._on_view_completed_today)
+
+        backlog_box, self.backlog_time_value, self.backlog_count_label = (
+            self._build_split_card("Total Backlog", accent="#9575cd")
         )
+        grid.addWidget(backlog_box, 2, 1)
 
         root.addLayout(grid)
         root.addStretch(1)
@@ -146,6 +172,197 @@ class DashboardPage(QWidget):
         grid.addWidget(box, row, col)
         return value_label
 
+    @staticmethod
+    def _build_split_card(title: str, *, accent: str) -> tuple[QGroupBox, QLabel, QLabel]:
+        box = QGroupBox(title)
+        box.setStyleSheet(
+            "QGroupBox {"
+            f"  border: 1px solid {accent};"
+            f"  border-left: 5px solid {accent};"
+            "  border-radius: 8px;"
+            "  margin-top: 10px;"
+            "  padding-top: 6px;"
+            "  font-weight: bold;"
+            "}"
+            "QGroupBox::title {"
+            "  subcontrol-origin: margin;"
+            "  left: 12px;"
+            "  padding: 0 6px;"
+            f"  color: {accent};"
+            "}"
+        )
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(2)
+
+        value_label = QLabel("0 min")
+        value_font = value_label.font()
+        value_font.setPointSize(value_font.pointSize() + 10)
+        value_font.setBold(True)
+        value_label.setFont(value_font)
+        value_label.setStyleSheet(f"color: {accent};")
+        layout.addWidget(value_label)
+
+        sub_label = QLabel("0 tasks")
+        sub_label.setStyleSheet("color: #b0bec5; font-size: 11pt;")
+        layout.addWidget(sub_label)
+
+        return box, value_label, sub_label
+
+    @staticmethod
+    def _add_metric_card_with_button(
+        grid: QGridLayout,
+        row: int,
+        col: int,
+        title: str,
+        *,
+        accent: str = "#90caf9",
+        button_text: str = "View Tasks",
+    ) -> tuple[QLabel, QPushButton]:
+        box = QGroupBox(title)
+        box.setStyleSheet(
+            "QGroupBox {"
+            f"  border: 1px solid {accent};"
+            f"  border-left: 5px solid {accent};"
+            "  border-radius: 8px;"
+            "  margin-top: 10px;"
+            "  padding-top: 6px;"
+            "  font-weight: bold;"
+            "}"
+            "QGroupBox::title {"
+            "  subcontrol-origin: margin;"
+            "  left: 12px;"
+            "  padding: 0 6px;"
+            f"  color: {accent};"
+            "}"
+        )
+        layout = QHBoxLayout(box)
+        layout.setContentsMargins(16, 16, 16, 16)
+
+        value_label = QLabel("0")
+        value_font = value_label.font()
+        value_font.setPointSize(value_font.pointSize() + 12)
+        value_font.setBold(True)
+        value_label.setFont(value_font)
+        value_label.setStyleSheet(f"color: {accent};")
+        value_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(value_label, stretch=1)
+
+        action_button = QPushButton(button_text)
+        action_button.setStyleSheet(
+            f"QPushButton {{ border: 1px solid {accent}; color: {accent}; "
+            "border-radius: 5px; padding: 6px 14px; }"
+            f"QPushButton:hover {{ background-color: {accent}; color: #121212; }}"
+        )
+        layout.addWidget(action_button, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        grid.addWidget(box, row, col)
+        return value_label, action_button
+
+    def _show_tasks_dialog(
+        self, title: str, headers: list[str], rows: list[list[str]], empty_message: str
+    ) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.resize(860, 460)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+
+        if not rows:
+            empty_label = QLabel(empty_message)
+            empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(empty_label, stretch=1)
+        else:
+            table = QTableWidget(len(rows), len(headers))
+            table.setHorizontalHeaderLabels(headers)
+            table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+            table.verticalHeader().setVisible(False)
+            table.verticalHeader().setDefaultSectionSize(34)
+            header = table.horizontalHeader()
+            header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+            header.setStretchLastSection(True)
+            for r_idx, row in enumerate(rows):
+                for c_idx, text in enumerate(row):
+                    table.setItem(r_idx, c_idx, QTableWidgetItem(text))
+            table.resizeColumnsToContents()
+            layout.addWidget(table, stretch=1)
+
+        close_row = QHBoxLayout()
+        close_row.addStretch(1)
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(dialog.accept)
+        close_row.addWidget(close_btn)
+        layout.addLayout(close_row)
+        dialog.exec()
+
+    def _on_view_due_today(self) -> None:
+        if self._analytics_service is None:
+            return
+        try:
+            now = self._now_provider()
+            due_tasks = self._analytics_service._repository.get_due_tasks(as_of=now)
+            plan = pack_review_session(due_tasks, as_of=now)
+        except (RepositoryError, ValueError) as exc:
+            self._show_status(f"Could not load today's session: {exc}", is_error=True)
+            return
+
+        rows = [
+            [
+                item.task.task_code,
+                item.task.task_type.value,
+                item.task.title,
+                f"{item.concept.domain} / {item.concept.topic}",
+                item.due_at.astimezone().strftime("%Y-%m-%d %H:%M"),
+                f"{item.task.expected_minutes} min",
+            ]
+            for item in plan.session_items
+        ]
+        self._show_tasks_dialog(
+            f"Today's Session ({plan.session_count} tasks · {plan.session_minutes} min)",
+            ["Code", "Type", "Title", "Topic", "Due At", "Minutes"],
+            rows,
+            "No tasks selected for today's session.",
+        )
+
+    def _on_view_completed_today(self) -> None:
+        if self._analytics_service is None:
+            return
+        try:
+            now = self._now_provider()
+            start_utc, end_utc, _ = _local_day_bounds(now)
+            repo = self._analytics_service._repository
+            reviews = repo.list_review_details(start_at=start_utc, end_at=end_utc)
+            tasks_by_id = {t.id: t for t in repo.list_tasks(active_only=False)}
+        except (RepositoryError, ValueError) as exc:
+            self._show_status(f"Could not load completed today tasks: {exc}", is_error=True)
+            return
+
+        rows = []
+        for rev in reviews:
+            task = tasks_by_id.get(rev.task_id)
+            code = task.task_code if task is not None else f"#{rev.task_id}"
+            title = task.title if task is not None else ""
+            mins, secs = divmod(rev.duration_seconds, 60)
+            dur = f"{mins}m {secs:02d}s" if mins else f"{secs}s"
+            rows.append(
+                [
+                    code,
+                    rev.task_type.value,
+                    title,
+                    rev.rating.name.title(),
+                    dur,
+                    rev.reviewed_at.astimezone().strftime("%Y-%m-%d %H:%M"),
+                ]
+            )
+        self._show_tasks_dialog(
+            "Tasks Completed Today",
+            ["Code", "Type", "Title", "Rating", "Duration", "Reviewed At"],
+            rows,
+            "No reviews completed today.",
+        )
+
     def refresh(self) -> None:
         """Reload dashboard metrics from `AnalyticsService`."""
         if self._analytics_service is None:
@@ -155,10 +372,12 @@ class DashboardPage(QWidget):
             summary = self._analytics_service.get_dashboard_summary(now=now)
             due_tasks = self._analytics_service._repository.get_due_tasks(as_of=now)
             plan = pack_review_session(due_tasks, as_of=now)
+            health = self._analytics_service._repository.get_health_metrics(now=now)
         except (RepositoryError, ValueError) as exc:
             self._show_status(f"Could not load dashboard metrics: {exc}", is_error=True)
             return
 
+        self._apply_health_bar(*health)
         self._apply_summary(
             summary,
             session_minutes=plan.session_minutes,
@@ -189,12 +408,36 @@ class DashboardPage(QWidget):
             f'<span style="color:#888888;">&nbsp;&nbsp;|&nbsp;&nbsp;</span>'
             f'<span style="color:#ba68c8;">ACR: {summary.acr_active_count}</span>'
         )
-        self.due_today_value.setText(str(summary.due_today_count))
+        session_word = "task" if session_count == 1 else "tasks"
+        backlog_word = "task" if total_backlog_count == 1 else "tasks"
+        self.due_today_value.setText(
+            f"{session_minutes} min  ·  {session_count} {session_word}"
+        )
         self.overdue_value.setText(str(summary.overdue_count))
         self.completed_today_value.setText(str(summary.reviews_completed_today))
-        self.remaining_time_value.setText(
-            f"Today's Session: {session_minutes} min ({session_count} tasks)\n"
-            f"Total Backlog: {total_backlog_minutes} min ({total_backlog_count} tasks)"
+        self.backlog_time_value.setText(f"{total_backlog_minutes} min")
+        self.backlog_count_label.setText(f"{total_backlog_count} {backlog_word}")
+
+    def _apply_health_bar(
+        self,
+        active_count: int,
+        due_today_count: int,
+        oldest_days: int | None,
+        orphan_count: int,
+    ) -> None:
+        oldest_text = f"{oldest_days}d" if oldest_days is not None else "—"
+        if orphan_count > 0:
+            orphans_html = (
+                f'<span style="color:#ef5350; font-weight:bold;">'
+                f"Orphans: {orphan_count}</span>"
+            )
+        else:
+            orphans_html = f'<span style="color:#90a4ae;">Orphans: {orphan_count}</span>'
+        self.health_bar_label.setText(
+            f"Active: {active_count}&nbsp;&nbsp;|&nbsp;&nbsp;"
+            f"Due (incl. Overdue): {due_today_count}&nbsp;&nbsp;|&nbsp;&nbsp;"
+            f"Oldest Untouched: {oldest_text}&nbsp;&nbsp;|&nbsp;&nbsp;"
+            f"{orphans_html}"
         )
 
     def _show_status(self, message: str, *, is_error: bool) -> None:

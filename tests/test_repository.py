@@ -662,3 +662,40 @@ def test_naive_timestamps_are_rejected(repo: SQLiteRepository) -> None:
 def test_memory_path_rejected_by_repository() -> None:
     with pytest.raises(ValidationError):
         SQLiteRepository(":memory:")
+
+
+def test_get_health_metrics_counts_active_due_oldest_and_orphans(
+    repo: SQLiteRepository, db_file: Path
+) -> None:
+    concept = repo.create_concept(domain="DSA", topic="Graphs", name="BFS")
+    t_reviewed = repo.create_task(
+        concept_id=concept.id,
+        task_type=TaskType.SRC,
+        title="Reviewed Task",
+        prompt="Prompt",
+        expected_minutes=5,
+        success_criteria="Criteria",
+        created_at=BASE_TIME - timedelta(days=10),
+    )
+    t_orphan = repo.create_task(
+        concept_id=concept.id,
+        task_type=TaskType.ACR,
+        title="Orphan Task",
+        prompt="Prompt",
+        expected_minutes=10,
+        success_criteria="Criteria",
+        created_at=BASE_TIME,
+    )
+    _seed_fsrs_card(
+        db_file,
+        task_id=t_reviewed.id,
+        due_at=BASE_TIME - timedelta(hours=1),
+        last_reviewed_at=BASE_TIME - timedelta(days=4),
+    )
+
+    active, due_today, oldest_days, orphans = repo.get_health_metrics(now=BASE_TIME)
+    assert active == 2
+    assert due_today == 1
+    assert oldest_days == 4
+    assert orphans == 1
+    assert t_orphan.id != t_reviewed.id
