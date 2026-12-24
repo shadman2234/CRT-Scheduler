@@ -1064,6 +1064,41 @@ class SQLiteRepository:
             rows = conn.execute(query, params).fetchall()
         return [self._row_to_review_record(row) for row in rows]
 
+    def update_latest_review_feedback(
+        self, task_id: int, feedback: str | None
+    ) -> ReviewRecord:
+        """Update `feedback` on the most recent review log entry for `task_id`."""
+        clean_task_id = _validate_id(task_id, "task_id")
+        clean_feedback = _validate_optional_feedback(feedback)
+
+        with self._transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT id FROM review_logs
+                WHERE task_id = ?
+                ORDER BY reviewed_at DESC, id DESC
+                LIMIT 1
+                """,
+                (clean_task_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Task {clean_task_id} has no review logs yet.")
+            review_id = int(row["id"])
+            conn.execute(
+                "UPDATE review_logs SET feedback = ? WHERE id = ?",
+                (clean_feedback, review_id),
+            )
+            updated = conn.execute(
+                """
+                SELECT id, task_id, rating, reviewed_at, duration_seconds, feedback
+                FROM review_logs
+                WHERE id = ?
+                """,
+                (review_id,),
+            ).fetchone()
+
+        return self._row_to_review_record(updated)
+
     def list_review_details(
         self,
         *,

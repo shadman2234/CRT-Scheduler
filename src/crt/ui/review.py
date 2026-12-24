@@ -5,16 +5,22 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 from enum import StrEnum
+import json
 import logging
+from pathlib import Path
 import re
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
     QDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
@@ -99,6 +105,131 @@ class ReviewState(StrEnum):
 _HINT_MARKER_RE = re.compile(r"(?:^|\s+)(\d+)\s*\.\s*")
 
 
+_LINE_NUMBER_RE = re.compile(r"^\s*(\d+)\s*\.\s*")
+
+_LATEX_SYMBOL_MAP: dict[str, str] = {
+    r"\Theta": "Θ",
+    r"\theta": "θ",
+    r"\Omega": "Ω",
+    r"\omega": "ω",
+    r"\Sigma": "Σ",
+    r"\sigma": "σ",
+    r"\Delta": "Δ",
+    r"\delta": "δ",
+    r"\Lambda": "Λ",
+    r"\lambda": "λ",
+    r"\alpha": "α",
+    r"\beta": "β",
+    r"\gamma": "γ",
+    r"\epsilon": "ε",
+    r"\varepsilon": "ε",
+    r"\mu": "μ",
+    r"\pi": "π",
+    r"\phi": "φ",
+    r"\Phi": "Φ",
+    r"\infty": "∞",
+    r"\leq": "≤",
+    r"\le": "≤",
+    r"\geq": "≥",
+    r"\ge": "≥",
+    r"\neq": "≠",
+    r"\ne": "≠",
+    r"\approx": "≈",
+    r"\times": "×",
+    r"\cdot": "·",
+    r"\pm": "±",
+    r"\sqrt": "√",
+    r"\rightarrow": "→",
+    r"\to": "→",
+    r"\leftarrow": "←",
+    r"\Rightarrow": "⇒",
+    r"\notin": "∉",
+    r"\in": "∈",
+    r"\subseteq": "⊆",
+    r"\subset": "⊂",
+    r"\cup": "∪",
+    r"\cap": "∩",
+    r"\forall": "∀",
+    r"\exists": "∃",
+    r"\sum": "∑",
+    r"\prod": "∏",
+    r"\log": "log",
+    r"\not": "¬",
+}
+_LATEX_TOKEN_RE = re.compile(
+    "|".join(re.escape(k) for k in sorted(_LATEX_SYMBOL_MAP, key=len, reverse=True))
+    + r"(?![A-Za-z])"
+)
+_SUPERSCRIPT_MAP = str.maketrans(
+    "0123456789+-=()nijkabcmpxyz",
+    "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱʲᵏᵃᵇᶜᵐᵖˣʸᶻ",
+)
+_SUBSCRIPT_MAP = str.maketrans(
+    "0123456789+-=()aeijknmox",
+    "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑᵢⱼₖₙₘₒₓ",
+)
+_SUP_RE = re.compile(r"\^\{([0-9+\-=()nijkabcmpxyz]+)\}|\^([0-9+\-=()nijkabcmpxyz]+)")
+_SUB_RE = re.compile(r"_\{([0-9+\-=()aeijknmox]+)\}|_([0-9aeijknmox])")
+
+
+def format_math_symbols(text: str) -> str:
+    """Convert common LaTeX commands, `^exp`, and `_sub` notation into Unicode math."""
+    converted = _LATEX_TOKEN_RE.sub(lambda m: _LATEX_SYMBOL_MAP[m.group(0)], text)
+    converted = _SUP_RE.sub(
+        lambda m: (m.group(1) or m.group(2)).translate(_SUPERSCRIPT_MAP), converted
+    )
+    converted = _SUB_RE.sub(
+        lambda m: (m.group(1) or m.group(2)).translate(_SUBSCRIPT_MAP), converted
+    )
+    return converted
+
+
+class _NotesTextEdit(QPlainTextEdit):
+    """Multiline notes editor with optional auto-numbering on Enter and Unicode math paste."""
+
+    def __init__(
+        self,
+        auto_number_enabled: Callable[[], bool],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._auto_number_enabled = auto_number_enabled
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, value: str) -> None:
+        self.setPlainText(value)
+
+    def insertFromMimeData(self, source) -> None:  # type: ignore[override]
+        if source.hasText():
+            self.insertPlainText(format_math_symbols(source.text()))
+            return
+        super().insertFromMimeData(source)
+
+    def focusInEvent(self, event) -> None:  # type: ignore[override]
+        super().focusInEvent(event)
+        if self._auto_number_enabled() and not self.toPlainText():
+            cursor = self.textCursor()
+            cursor.insertText("1. ")
+            self.setTextCursor(cursor)
+
+    def keyPressEvent(self, event) -> None:  # type: ignore[override]
+        if (
+            event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            and self._auto_number_enabled()
+        ):
+            cursor = self.textCursor()
+            current_line = cursor.block().text()
+            match = _LINE_NUMBER_RE.match(current_line)
+            next_num = int(match.group(1)) + 1 if match else 1
+            cursor.insertText(f"\n{next_num}. ")
+            self.setTextCursor(cursor)
+            return
+        super().keyPressEvent(event)
+
+
 def parse_numbered_hints(notes: str | None) -> list[str]:
     """Parse sequential numbered hint items from freeform notes.
 
@@ -132,6 +263,26 @@ def format_local_datetime(dt: datetime) -> str:
     return dt.astimezone().strftime("%Y-%m-%d %H:%M")
 
 
+def _normalize_notes(text: str) -> str:
+    stripped = text.strip()
+    return "" if stripped == "1." else stripped
+
+
+_START_TIMER_NOTICE = "Start timer to see the task."
+_RESUME_TIMER_NOTICE = "Resume timer to see the full task."
+
+
+def preview_prompt(prompt: str, *, notice: str = _START_TIMER_NOTICE) -> str:
+    """Return roughly the first 50% of `prompt` with a start/resume-timer notice."""
+    text = prompt.strip()
+    if not text:
+        return ""
+    cutoff = max(1, len(text) // 2)
+    space_idx = text.rfind(" ", 0, cutoff)
+    snippet = text[:space_idx].rstrip() if space_idx > 0 else text[:cutoff]
+    return f"{snippet}...\n\n{notice}"
+
+
 class ReviewPage(QWidget):
     """Run one-task-at-a-time timed cold-recall reviews and submit FSRS ratings."""
 
@@ -146,6 +297,7 @@ class ReviewPage(QWidget):
         enable_mutation: bool = True,
         confirm_mutation: Callable[[int], bool | tuple[bool, str | None]] | None = None,
         thread_pool: QThreadPool | None = None,
+        timer_state_path: Path | str | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -155,6 +307,7 @@ class ReviewPage(QWidget):
         self._enable_mutation = enable_mutation and mutator_fn is not None
         self._confirm_mutation = confirm_mutation
         self._thread_pool = thread_pool if thread_pool is not None else QThreadPool.globalInstance()
+        self._timer_state_path = Path(timer_state_path) if timer_state_path is not None else None
 
         self._due_tasks: list[DueTask] = []
         self._current_index: int = 0
@@ -162,11 +315,14 @@ class ReviewPage(QWidget):
         self._remaining_seconds: int = 0
         self._elapsed_seconds: int = 0
         self._is_paused: bool = False
+        self._restored_paused: bool = False
         self._is_submitting: bool = False
         self._is_mutating: bool = False
         self._active_mutation_request_id: int = 0
         self._available_hints: list[str] = []
         self._hint_count: int = 0
+        self._saved_notes: str = ""
+        self._full_prompt: str = ""
 
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
@@ -297,12 +453,19 @@ class ReviewPage(QWidget):
         meta_row.addWidget(self.due_info_label)
         task_layout.addLayout(meta_row)
 
+        prompt_header = QHBoxLayout()
         prompt_label = QLabel("Prompt:")
         prompt_label_font = prompt_label.font()
         prompt_label_font.setPointSize(prompt_label_font.pointSize() + 2)
         prompt_label_font.setBold(True)
         prompt_label.setFont(prompt_label_font)
-        task_layout.addWidget(prompt_label)
+        prompt_header.addWidget(prompt_label)
+        prompt_header.addStretch(1)
+        self.copy_prompt_button = QPushButton("Copy Prompt")
+        self.copy_prompt_button.setObjectName("copyPromptButton")
+        self.copy_prompt_button.setStyleSheet("padding: 4px 12px; min-height: 26px;")
+        prompt_header.addWidget(self.copy_prompt_button)
+        task_layout.addLayout(prompt_header)
 
         self.prompt_view = QPlainTextEdit()
         self.prompt_view.setReadOnly(True)
@@ -381,21 +544,40 @@ class ReviewPage(QWidget):
         grading_layout.setContentsMargins(16, 14, 16, 14)
         grading_layout.setSpacing(12)
 
-        feedback_row = QHBoxLayout()
+        feedback_header = QHBoxLayout()
         feedback_label = QLabel("Notes (optional):")
         feedback_label_font = feedback_label.font()
         feedback_label_font.setPointSize(feedback_label_font.pointSize() + 1)
         feedback_label.setFont(feedback_label_font)
-        feedback_row.addWidget(feedback_label)
+        feedback_header.addWidget(feedback_label)
+        feedback_header.addStretch(1)
 
-        self.feedback_input = QLineEdit()
-        self.feedback_input.setPlaceholderText("Optional reflection on recall gaps...")
-        self.feedback_input.setMinimumHeight(36)
+        self.auto_number_toggle = QCheckBox("Auto-number")
+        self.auto_number_toggle.setObjectName("autoNumberToggle")
+        self.auto_number_toggle.setChecked(True)
+        feedback_header.addWidget(self.auto_number_toggle)
+        grading_layout.addLayout(feedback_header)
+
+        self.feedback_input = _NotesTextEdit(self.auto_number_toggle.isChecked)
+        self.feedback_input.setPlaceholderText(
+            "1. First hint...\n2. Second hint... (press Enter for a new line)"
+        )
+        self.feedback_input.setMinimumHeight(110)
         feedback_font = self.feedback_input.font()
-        feedback_font.setPointSize(11)
+        feedback_font.setPointSize(12)
         self.feedback_input.setFont(feedback_font)
-        feedback_row.addWidget(self.feedback_input, stretch=1)
-        grading_layout.addLayout(feedback_row)
+        self.feedback_input.setStyleSheet("QPlainTextEdit { padding: 8px; }")
+        grading_layout.addWidget(self.feedback_input)
+
+        notes_footer = QHBoxLayout()
+        notes_footer.addStretch(1)
+        self.format_math_button = QPushButton("Format Math")
+        self.format_math_button.setObjectName("formatMathButton")
+        notes_footer.addWidget(self.format_math_button)
+        self.save_notes_button = QPushButton("Save Notes")
+        self.save_notes_button.setObjectName("saveNotesButton")
+        notes_footer.addWidget(self.save_notes_button)
+        grading_layout.addLayout(notes_footer)
 
         rating_row = QHBoxLayout()
         rating_row.setSpacing(12)
@@ -465,10 +647,13 @@ class ReviewPage(QWidget):
     def _connect_signals(self) -> None:
         self.refresh_button.clicked.connect(self.refresh)
         self.use_original_button.clicked.connect(self._on_use_original)
+        self.copy_prompt_button.clicked.connect(self._on_copy_prompt)
         self.start_button.clicked.connect(self._on_start_timer)
         self.pause_resume_button.clicked.connect(self._on_toggle_pause)
         self.finish_button.clicked.connect(self._on_finish_early)
         self.show_hint_button.clicked.connect(self._on_show_hint)
+        self.format_math_button.clicked.connect(self._on_format_math)
+        self.save_notes_button.clicked.connect(self._on_save_notes)
         self.skip_task_button.clicked.connect(self._on_skip_task)
         self.next_task_button.clicked.connect(self._on_next_task)
 
@@ -506,8 +691,32 @@ class ReviewPage(QWidget):
 
         self._current_index = 0
         if not self._due_tasks:
+            self._clear_timer_state()
             self._apply_empty_state("All caught up! No tasks due right now.")
             return
+
+        saved = self._load_timer_state()
+        if saved is not None:
+            saved_task_id = saved["task_id"]
+            for idx, due_task in enumerate(self._due_tasks):
+                if due_task.task.id == saved_task_id:
+                    self._current_index = idx
+                    self._enter_ready_state(due_task, skip_mutation=True)
+                    self._state = ReviewState.IN_PROGRESS
+                    self._is_paused = True
+                    self._restored_paused = True
+                    self._remaining_seconds = saved["remaining_seconds"]
+                    self._elapsed_seconds = saved["elapsed_seconds"]
+                    self._set_prompt_preview(self._full_prompt, notice=_RESUME_TIMER_NOTICE)
+                    self.timer_label.setText(format_countdown(self._remaining_seconds))
+                    self.start_button.setText("Resume")
+                    self.pause_resume_button.setText("Pause")
+                    self._sync_controls()
+                    self._show_status(
+                        "Session paused when app closed. Click Resume to continue.",
+                        is_error=False,
+                    )
+                    return
 
         self._enter_ready_state(self._due_tasks[0])
 
@@ -521,11 +730,14 @@ class ReviewPage(QWidget):
         self._is_mutating = False
         self._available_hints = []
         self._hint_count = 0
+        self._saved_notes = ""
+        self._full_prompt = ""
         self._timer.stop()
         self._state = ReviewState.EMPTY
         self._remaining_seconds = 0
         self._elapsed_seconds = 0
         self._is_paused = False
+        self._restored_paused = False
         self._is_submitting = False
 
         self.queue_label.setText("0 due tasks")
@@ -545,22 +757,26 @@ class ReviewPage(QWidget):
         self.hints_label.setVisible(False)
         self.use_original_button.setVisible(False)
         self.timer_label.setText("00:00")
+        self.start_button.setText("Start Timer")
         self.feedback_input.clear()
         self.next_review_label.setText("")
 
         self._sync_controls()
         self._show_status(message, is_error=is_error)
 
-    def _enter_ready_state(self, due_task: DueTask) -> None:
+    def _enter_ready_state(self, due_task: DueTask, *, skip_mutation: bool = False) -> None:
         self._active_mutation_request_id += 1
         self._timer.stop()
         self._state = ReviewState.READY
         self._remaining_seconds = due_task.task.expected_minutes * 60
         self._elapsed_seconds = 0
         self._is_paused = False
+        self._restored_paused = False
         self._is_submitting = False
         self._available_hints = []
         self._hint_count = 0
+        self._saved_notes = ""
+        self._full_prompt = ""
 
         remaining_count = len(self._due_tasks) - self._current_index
         self.queue_label.setText(
@@ -588,6 +804,7 @@ class ReviewPage(QWidget):
         self.show_hint_button.setText("Show Hint")
 
         self.timer_label.setText(format_countdown(self._remaining_seconds))
+        self.start_button.setText("Start Timer")
         self.pause_resume_button.setText("Pause")
         self.feedback_input.clear()
         self.next_review_label.setText("")
@@ -607,7 +824,12 @@ class ReviewPage(QWidget):
 
         self.show_hint_button.setVisible(bool(self._available_hints))
 
-        if self._enable_mutation and self._mutator_fn is not None and self._review_service is not None:
+        if (
+            not skip_mutation
+            and self._enable_mutation
+            and self._mutator_fn is not None
+            and self._review_service is not None
+        ):
             if is_eligible_for_mutation(due_task.task, history):
                 decision = (
                     self._confirm_mutation(len(history))
@@ -708,6 +930,38 @@ class ReviewPage(QWidget):
         else:
             self._show_original_task(due_task)
 
+    def _set_plain_prompt(self, text: str) -> None:
+        self.prompt_view.setPlainText(text)
+        cursor = self.prompt_view.textCursor()
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.setCharFormat(QTextCharFormat())
+        cursor.clearSelection()
+        self.prompt_view.setCurrentCharFormat(QTextCharFormat())
+        self.prompt_view.setTextCursor(cursor)
+
+    def _set_prompt_preview(
+        self, prompt: str, *, notice: str = _START_TIMER_NOTICE
+    ) -> None:
+        preview = preview_prompt(prompt, notice=notice)
+        self._set_plain_prompt(preview)
+        notice_idx = preview.rfind(notice)
+        if notice_idx < 0:
+            return
+        cursor = self.prompt_view.textCursor()
+        cursor.setPosition(notice_idx)
+        cursor.setPosition(
+            notice_idx + len(notice), QTextCursor.MoveMode.KeepAnchor
+        )
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor("#ff6e6e"))
+        fmt.setBackground(QColor("#4a1c1c"))
+        fmt.setFontWeight(QFont.Weight.Bold)
+        cursor.setCharFormat(fmt)
+        cursor.clearSelection()
+        cursor.movePosition(QTextCursor.MoveOperation.Start)
+        self.prompt_view.setCurrentCharFormat(QTextCharFormat())
+        self.prompt_view.setTextCursor(cursor)
+
     def _show_mutated_task(self, due_task: DueTask, mutated: MutatedTask) -> None:
         self._is_mutating = False
         if self._review_service is not None and due_task.task.task_code:
@@ -726,8 +980,9 @@ class ReviewPage(QWidget):
                     due_task.task.task_code,
                     exc,
                 )
+        self._full_prompt = mutated.prompt
         self.task_title_label.setText(mutated.title)
-        self.prompt_view.setPlainText(mutated.prompt)
+        self._set_prompt_preview(self._full_prompt)
         # Always lock success criteria to the SQLite base task.
         self.criteria_view.setPlainText(due_task.task.success_criteria)
         self.variant_badge_label.setText(f"Mutated · {mutated.mutation_axis}")
@@ -738,14 +993,23 @@ class ReviewPage(QWidget):
 
     def _show_original_task(self, due_task: DueTask) -> None:
         self._is_mutating = False
+        self._full_prompt = due_task.task.prompt
         self.task_title_label.setText(due_task.task.title)
-        self.prompt_view.setPlainText(due_task.task.prompt)
+        self._set_prompt_preview(self._full_prompt)
         self.criteria_view.setPlainText(due_task.task.success_criteria)
         self.variant_badge_label.setText("Original")
         self.variant_badge_label.setStyleSheet("color: #b0bec5;")
         self.use_original_button.setVisible(False)
         self._sync_controls()
         self._show_status("Ready. Start the timer when you begin recall.", is_error=False)
+
+    def _on_copy_prompt(self) -> None:
+        if not self._full_prompt:
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self._full_prompt)
+            self._show_status("Prompt copied to clipboard.", is_error=False)
 
     def _on_use_original(self) -> None:
         self._active_mutation_request_id += 1
@@ -760,11 +1024,19 @@ class ReviewPage(QWidget):
             self._review_service is not None
             and state in (ReviewState.EMPTY, ReviewState.READY, ReviewState.COMPLETED)
         )
-        self.start_button.setEnabled(state == ReviewState.READY and not self._is_mutating)
+        self.start_button.setEnabled(
+            (state == ReviewState.READY and not self._is_mutating)
+            or (state == ReviewState.IN_PROGRESS and self._restored_paused)
+        )
         self.use_original_button.setEnabled(
             state == ReviewState.READY and self._is_mutating
         )
-        self.pause_resume_button.setEnabled(state == ReviewState.IN_PROGRESS)
+        self.copy_prompt_button.setEnabled(
+            bool(self._full_prompt) and not self._is_mutating
+        )
+        self.pause_resume_button.setEnabled(
+            state == ReviewState.IN_PROGRESS and not self._restored_paused
+        )
         self.finish_button.setEnabled(state == ReviewState.IN_PROGRESS)
 
         can_grade = state == ReviewState.GRADING and not self._is_submitting
@@ -773,10 +1045,14 @@ class ReviewPage(QWidget):
                 button.setEnabled(False)
             else:
                 button.setEnabled(can_grade)
-        self.feedback_input.setEnabled(
-            state in (ReviewState.IN_PROGRESS, ReviewState.GRADING)
+        notes_enabled = (
+            state in (ReviewState.READY, ReviewState.IN_PROGRESS, ReviewState.GRADING, ReviewState.COMPLETED)
+            and not self._is_mutating
             and not self._is_submitting
         )
+        self.feedback_input.setEnabled(notes_enabled)
+        self.format_math_button.setEnabled(notes_enabled)
+        self.save_notes_button.setEnabled(notes_enabled)
         can_hint = (
             bool(self._available_hints)
             and self._hint_count < len(self._available_hints)
@@ -799,26 +1075,91 @@ class ReviewPage(QWidget):
     # ------------------------------------------------------------------ Actions
 
     def _on_start_timer(self) -> None:
-        if self._state != ReviewState.READY or self.current_due_task is None:
+        if self.current_due_task is None:
+            return
+        if self._state == ReviewState.IN_PROGRESS and self._restored_paused:
+            self._restored_paused = False
+            self._is_paused = False
+            self._set_plain_prompt(self._full_prompt)
+            self.start_button.setText("Start Timer")
+            self.pause_resume_button.setText("Pause")
+            self._clear_timer_state()
+            self._timer.start()
+            self._sync_controls()
+            self._show_status("Timer resumed.", is_error=False)
+            return
+        if self._state != ReviewState.READY:
             return
         self._state = ReviewState.IN_PROGRESS
         self._is_paused = False
+        self._restored_paused = False
+        self._set_plain_prompt(self._full_prompt)
+        self.start_button.setText("Start Timer")
         self.pause_resume_button.setText("Pause")
         self._timer.start()
         self._sync_controls()
         self._show_status("Recall in progress.", is_error=False)
+
+    def save_paused_timer_state(self) -> None:
+        """Persist the active in-progress timer as paused so it can resume on reopen."""
+        if self._timer_state_path is None:
+            return
+        due_task = self.current_due_task
+        if self._state == ReviewState.IN_PROGRESS and due_task is not None:
+            self._timer.stop()
+            self._is_paused = True
+            payload = {
+                "task_id": due_task.task.id,
+                "remaining_seconds": max(0, int(self._remaining_seconds)),
+                "elapsed_seconds": max(0, int(self._elapsed_seconds)),
+            }
+            try:
+                self._timer_state_path.parent.mkdir(parents=True, exist_ok=True)
+                self._timer_state_path.write_text(
+                    json.dumps(payload), encoding="utf-8"
+                )
+            except OSError as exc:
+                logger.warning("Could not persist paused timer state: %s", exc)
+        else:
+            self._clear_timer_state()
+
+    def _load_timer_state(self) -> dict[str, int] | None:
+        if self._timer_state_path is None or not self._timer_state_path.is_file():
+            return None
+        try:
+            data = json.loads(self._timer_state_path.read_text(encoding="utf-8"))
+            task_id = int(data["task_id"])
+            remaining = max(0, int(data["remaining_seconds"]))
+            elapsed = max(0, int(data["elapsed_seconds"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return {
+            "task_id": task_id,
+            "remaining_seconds": remaining,
+            "elapsed_seconds": elapsed,
+        }
+
+    def _clear_timer_state(self) -> None:
+        if self._timer_state_path is None:
+            return
+        try:
+            self._timer_state_path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("Could not clear paused timer state: %s", exc)
 
     def _on_toggle_pause(self) -> None:
         if self._state != ReviewState.IN_PROGRESS:
             return
         if self._is_paused:
             self._is_paused = False
+            self._set_plain_prompt(self._full_prompt)
             self.pause_resume_button.setText("Pause")
             self._timer.start()
             self._show_status("Timer resumed.", is_error=False)
         else:
             self._is_paused = True
             self._timer.stop()
+            self._set_prompt_preview(self._full_prompt, notice=_RESUME_TIMER_NOTICE)
             self.pause_resume_button.setText("Resume")
             self._show_status("Timer paused.", is_error=False)
 
@@ -900,7 +1241,7 @@ class ReviewPage(QWidget):
         self._is_submitting = True
         self._sync_controls()
 
-        feedback_text = self.feedback_input.text().strip() or None
+        feedback_text = _normalize_notes(self.feedback_input.text()) or None
         reviewed_at = self._now_provider()
 
         try:
@@ -925,7 +1266,10 @@ class ReviewPage(QWidget):
             return
 
         self._is_submitting = False
+        self._restored_paused = False
+        self._clear_timer_state()
         self._state = ReviewState.COMPLETED
+        self._saved_notes = feedback_text or ""
         next_due_str = format_local_datetime(result.card.due_at)
         self.next_review_label.setText(f"Next review: {next_due_str}")
         self._sync_controls()
@@ -943,6 +1287,8 @@ class ReviewPage(QWidget):
             return
         self._timer.stop()
         self._is_paused = False
+        self._restored_paused = False
+        self._clear_timer_state()
         self._current_index += 1
         next_task = self.current_due_task
         if next_task is not None:
@@ -950,8 +1296,37 @@ class ReviewPage(QWidget):
         else:
             self.refresh()
 
+    def _on_format_math(self) -> None:
+        current = self.feedback_input.toPlainText()
+        formatted = format_math_symbols(current)
+        if formatted != current:
+            self.feedback_input.setPlainText(formatted)
+
+    def _on_save_notes(self) -> None:
+        due_task = self.current_due_task
+        if due_task is None or self._is_submitting:
+            return
+        text = _normalize_notes(self.feedback_input.toPlainText())
+        if self._state == ReviewState.COMPLETED and self._review_service is not None:
+            try:
+                self._review_service.save_task_notes(due_task.task.id, text or None)
+            except (RepositoryError, ReviewServiceError, LookupError, ValueError) as exc:
+                self._show_status(f"Could not save notes: {exc}", is_error=True)
+                return
+        self._saved_notes = text
+        self._show_status("Notes saved.", is_error=False)
+
     def _on_next_task(self) -> None:
         if self._state != ReviewState.COMPLETED:
+            return
+        if _normalize_notes(self.feedback_input.toPlainText()) != _normalize_notes(
+            self._saved_notes
+        ):
+            QMessageBox.warning(
+                self,
+                "Unsaved Notes",
+                "Please save the notes first.",
+            )
             return
         self._current_index += 1
         next_task = self.current_due_task

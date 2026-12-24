@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import ctypes
+from datetime import datetime
+import json
+import logging
+import os
 from pathlib import Path
+import sys
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -25,8 +32,94 @@ from crt.ui.dashboard import DashboardPage
 from crt.ui.review import ReviewPage
 from crt.ui.task_manager import TaskManagerPage
 
+logger = logging.getLogger(__name__)
 SIDEBAR_WIDTH = 210
 LOGO_PATH = Path(__file__).resolve().parents[1] / "assets" / "logo.png"
+_USAGE_SAVE_INTERVAL_SECONDS = 15
+
+
+def is_app_in_foreground() -> bool:
+    """Return True only when this process owns the active foreground window."""
+    if sys.platform == "win32":
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetForegroundWindow()
+            if not hwnd:
+                return False
+            pid = ctypes.c_ulong(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            return int(pid.value) == os.getpid()
+        except Exception:
+            return QApplication.activeWindow() is not None
+    return QApplication.activeWindow() is not None
+
+
+def _local_today_key() -> str:
+    return datetime.now().astimezone().date().isoformat()
+
+
+def _parse_usage_dict(path: Path) -> dict[str, int] | None:
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        parsed: dict[str, int] = {}
+        for k, v in raw.items():
+            if isinstance(k, str):
+                parsed[k] = max(0, int(v))
+        return parsed
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _atomic_write_json(path: Path, data: dict[str, int]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, sort_keys=True)
+    tmp_path = path.with_name(f"{path.name}.tmp")
+    with tmp_path.open("w", encoding="utf-8") as fh:
+        fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, path)
+    # Keep a rolling backup so power loss / corruption never loses historical totals.
+    bak_path = path.with_name(f"{path.name}.bak")
+    with bak_path.open("w", encoding="utf-8") as fh:
+        fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def compute_monthly_usage_report(usage_data: dict[str, int]) -> tuple[list[list[str]], int]:
+    """Aggregate daily usage seconds into monthly report rows (newest first)."""
+    by_month: dict[str, list[int]] = {}
+    total_seconds = 0
+    for day_key, seconds in usage_data.items():
+        if len(day_key) < 7 or seconds < 0:
+            continue
+        month_key = day_key[:7]
+        by_month.setdefault(month_key, []).append(int(seconds))
+        total_seconds += int(seconds)
+
+    rows: list[list[str]] = []
+    for month_key in sorted(by_month.keys(), reverse=True):
+        day_secs = by_month[month_key]
+        month_total_secs = sum(day_secs)
+        active_days = sum(1 for s in day_secs if s > 0)
+        month_mins = month_total_secs // 60
+        hours, rem_mins = divmod(month_mins, 60)
+        total_str = f"{hours}h {rem_mins}m ({month_mins} min)" if hours else f"{month_mins} min"
+        avg_mins = (month_mins / active_days) if active_days > 0 else 0.0
+        rows.append(
+            [
+                month_key,
+                total_str,
+                str(active_days),
+                f"{avg_mins:.1f} min",
+            ]
+        )
+    return rows, total_seconds
 
 
 class MainWindow(QMainWindow):
@@ -36,12 +129,17 @@ class MainWindow(QMainWindow):
         task_service: TaskService | None = None,
         review_service: ReviewService | None = None,
         analytics_service: AnalyticsService | None = None,
+        timer_state_path: Path | str | None = None,
+        usage_stats_path: Path | str | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._task_service = task_service
         self._review_service = review_service
         self._analytics_service = analytics_service
+        self._usage_stats_path = Path(usage_stats_path) if usage_stats_path is not None else None
+        self._usage_data: dict[str, int] = self._load_usage_stats()
+        self._unsaved_usage_ticks: int = 0
 
         self.setWindowTitle("CRT Scheduler")
         self.resize(1000, 650)
@@ -91,7 +189,10 @@ class MainWindow(QMainWindow):
 
         self.dashboard_page = DashboardPage(analytics_service=analytics_service)
         self.task_manager_page = TaskManagerPage(task_service=task_service)
-        self.review_page = ReviewPage(review_service=review_service)
+        self.review_page = ReviewPage(
+            review_service=review_service,
+            timer_state_path=timer_state_path,
+        )
         self.analytics_page = AnalyticsPage(analytics_service=analytics_service)
 
         self.review_page.review_completed.connect(self.dashboard_page.refresh)
@@ -104,45 +205,73 @@ class MainWindow(QMainWindow):
 
         # Keep the sidebar selection and the visible page in sync.
         self.sidebar.currentRowChanged.connect(self._on_page_changed)
-        self.sidebar.setCurrentRow(0)
-
-        # Top-right window controls (useful when launched fullscreen without a title bar).
-        controls_row = QHBoxLayout()
-        controls_row.setContentsMargins(0, 4, 8, 4)
-        controls_row.setSpacing(6)
-        controls_row.addStretch(1)
-
-        self.minimize_button = QPushButton("—")
-        self.minimize_button.setObjectName("minimizeButton")
-        self.minimize_button.setToolTip("Minimize to taskbar")
-        self.minimize_button.setFixedSize(44, 34)
-        self.minimize_button.setStyleSheet("padding: 0; min-height: 0;")
-        self.minimize_button.clicked.connect(self.showMinimized)
-
-        self.close_button = QPushButton("×")
-        self.close_button.setObjectName("closeButton")
-        self.close_button.setToolTip("Close window")
-        self.close_button.setFixedSize(44, 34)
-        self.close_button.setStyleSheet("padding: 0; min-height: 0;")
-        self.close_button.clicked.connect(self.close)
-
-        controls_row.addWidget(self.minimize_button)
-        controls_row.addWidget(self.close_button)
-
-        right_panel = QWidget()
-        right_layout = QVBoxLayout(right_panel)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(0)
-        right_layout.addLayout(controls_row)
-        right_layout.addWidget(self.pages, stretch=1)
+        if self.review_page.is_paused:
+            self.navigate_to("Review")
+        else:
+            self.sidebar.setCurrentRow(0)
 
         central = QWidget()
         layout = QHBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(left_panel)
-        layout.addWidget(right_panel, stretch=1)
+        layout.addWidget(self.pages, stretch=1)
         self.setCentralWidget(central)
+
+        self.dashboard_page.set_open_today_seconds(self.open_today_seconds)
+        self.dashboard_page.monthly_report_button.clicked.connect(
+            self._on_show_monthly_usage_report
+        )
+
+        self._usage_timer = QTimer(self)
+        self._usage_timer.setInterval(1000)
+        self._usage_timer.timeout.connect(self._on_usage_tick)
+        self._usage_timer.start()
+
+    @property
+    def open_today_seconds(self) -> int:
+        return int(self._usage_data.get(_local_today_key(), 0))
+
+    @property
+    def open_today_minutes(self) -> int:
+        return self.open_today_seconds // 60
+
+    def _on_show_monthly_usage_report(self) -> None:
+        self._save_usage_stats()
+        rows, total_seconds = compute_monthly_usage_report(self._usage_data)
+        self.dashboard_page.show_monthly_usage_report(rows, total_seconds=total_seconds)
+
+    def _on_usage_tick(self) -> None:
+        if not self.isVisible() or self.isMinimized() or not is_app_in_foreground():
+            return
+        today = _local_today_key()
+        self._usage_data[today] = int(self._usage_data.get(today, 0)) + 1
+        self._unsaved_usage_ticks += 1
+        self.dashboard_page.set_open_today_seconds(self._usage_data[today])
+        if self._unsaved_usage_ticks >= _USAGE_SAVE_INTERVAL_SECONDS:
+            self._save_usage_stats()
+
+    def _load_usage_stats(self) -> dict[str, int]:
+        if self._usage_stats_path is None:
+            return {}
+        data = _parse_usage_dict(self._usage_stats_path)
+        if data is not None:
+            return data
+        bak_path = self._usage_stats_path.with_name(f"{self._usage_stats_path.name}.bak")
+        backup = _parse_usage_dict(bak_path)
+        if backup is not None:
+            logger.warning("Recovered app usage stats from backup file.")
+            return backup
+        return {}
+
+    def _save_usage_stats(self) -> None:
+        self._unsaved_usage_ticks = 0
+        if self._usage_stats_path is None:
+            return
+        try:
+            _atomic_write_json(self._usage_stats_path, self._usage_data)
+        except OSError as exc:
+            logger.warning("Could not persist app usage stats: %s", exc)
 
     def _add_page(self, label: str, page: QWidget) -> None:
         self.sidebar.addItem(label)
@@ -173,3 +302,9 @@ class MainWindow(QMainWindow):
 
     def current_page(self) -> QWidget:
         return self.pages.currentWidget()
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        self._usage_timer.stop()
+        self._save_usage_stats()
+        self.review_page.save_paused_timer_state()
+        super().closeEvent(event)

@@ -17,9 +17,9 @@ from crt.models import CardState, ReviewRating, ensure_utc, utc_now
 DEFAULT_LEARNING_STEPS: tuple[timedelta, ...] = ()
 DEFAULT_RELEARNING_STEPS: tuple[timedelta, ...] = ()
 DEFAULT_MIN_INTERVAL_DAYS: dict[ReviewRating, int] = {
-    ReviewRating.AGAIN: 3,
+    ReviewRating.AGAIN: 1,
     ReviewRating.HARD: 3,
-    ReviewRating.GOOD: 3,
+    ReviewRating.GOOD: 4,
     ReviewRating.EASY: 6,
 }
 

@@ -88,7 +88,25 @@ class DashboardPage(QWidget):
             "color: #b0bec5; font-size: 11pt; padding: 6px 12px; "
             "background-color: #242424; border: 1px solid #3a3a3a; border-radius: 6px;"
         )
-        root.addWidget(self.health_bar_label)
+        self.open_time_label = QLabel("Open Today: 0 min")
+        self.open_time_label.setObjectName("openTimeLabel")
+        self.open_time_label.setStyleSheet(
+            "color: #80cbc4; font-size: 11pt; padding: 6px 12px; "
+            "background-color: #242424; border: 1px solid #3a3a3a; border-radius: 6px;"
+        )
+        self.monthly_report_button = QPushButton("Monthly Report")
+        self.monthly_report_button.setObjectName("monthlyReportButton")
+        self.monthly_report_button.setStyleSheet(
+            "QPushButton { color: #80cbc4; font-size: 10.5pt; padding: 5px 12px; "
+            "min-height: 26px; border: 1px solid #4db6ac; border-radius: 6px; }"
+            "QPushButton:hover { background-color: #4db6ac; color: #121212; }"
+        )
+        health_row = QHBoxLayout()
+        health_row.setSpacing(10)
+        health_row.addWidget(self.health_bar_label, stretch=1)
+        health_row.addWidget(self.open_time_label)
+        health_row.addWidget(self.monthly_report_button)
+        root.addLayout(health_row)
 
         self.status_label = QLabel("")
         self.status_label.setObjectName("dashboardStatusLabel")
@@ -438,6 +456,28 @@ class DashboardPage(QWidget):
             f"Due (incl. Overdue): {due_today_count}&nbsp;&nbsp;|&nbsp;&nbsp;"
             f"Oldest Untouched: {oldest_text}&nbsp;&nbsp;|&nbsp;&nbsp;"
             f"{orphans_html}"
+        )
+
+    def set_open_today_seconds(self, seconds: int) -> None:
+        """Update the displayed open-and-not-minimized duration for today."""
+        minutes = max(0, int(seconds)) // 60
+        self.open_time_label.setText(f"Open Today: {minutes} min")
+
+    def show_monthly_usage_report(
+        self,
+        monthly_rows: list[list[str]],
+        *,
+        total_seconds: int,
+    ) -> None:
+        """Display the persisted monthly app usage breakdown dialog."""
+        total_minutes = max(0, int(total_seconds)) // 60
+        hours, rem_mins = divmod(total_minutes, 60)
+        total_text = f"{hours}h {rem_mins}m ({total_minutes} min)" if hours else f"{total_minutes} min"
+        self._show_tasks_dialog(
+            f"Monthly App Usage Report  ·  All-Time Total: {total_text}",
+            ["Month", "Total Time", "Active Days", "Avg / Active Day"],
+            monthly_rows,
+            "No app usage time recorded yet.",
         )
 
     def _show_status(self, message: str, *, is_error: bool) -> None:

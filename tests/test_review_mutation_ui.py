@@ -330,9 +330,11 @@ def test_async_mutation_fallback_shows_original_badge_when_mutator_returns_none(
         _wait_until(lambda: page.variant_badge_label.text() == "Original")
 
         assert page.task_title_label.text() == "Original BFS"
-        assert page.prompt_view.toPlainText() == "Original BFS prompt."
+        assert "Start timer to see the task." in page.prompt_view.toPlainText()
         assert page.criteria_view.toPlainText() == "Original BFS criteria."
         assert page.start_button.isEnabled()
+        page.start_button.click()
+        assert page.prompt_view.toPlainText() == "Original BFS prompt."
     finally:
         page.close()
         page.deleteLater()
@@ -372,7 +374,7 @@ def test_use_original_bypass_and_stale_callback_ignored(env) -> None:
         assert page._active_mutation_request_id > stale_request_id
         assert page.variant_badge_label.text() == "Original"
         assert page.task_title_label.text() == "Original Heap"
-        assert page.prompt_view.toPlainText() == "Original Heap prompt."
+        assert "Start timer to see the task." in page.prompt_view.toPlainText()
         assert page.start_button.isEnabled()
 
         release_worker.set()
@@ -381,6 +383,8 @@ def test_use_original_bypass_and_stale_callback_ignored(env) -> None:
 
         assert page.variant_badge_label.text() == "Original"
         assert page.task_title_label.text() == "Original Heap"
+        assert "Start timer to see the task." in page.prompt_view.toPlainText()
+        page.start_button.click()
         assert page.prompt_view.toPlainText() == "Original Heap prompt."
     finally:
         release_worker.set()

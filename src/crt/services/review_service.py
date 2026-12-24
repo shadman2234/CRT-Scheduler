@@ -327,6 +327,13 @@ class ReviewService:
             raise NotFoundError(f"Task {clean_task_id} does not exist.")
         return self._repository.list_review_logs(task_id=clean_task_id)
 
+    def save_task_notes(
+        self, task_id: int, feedback: str | None
+    ) -> ReviewRecord:
+        """Persist updated notes onto the most recent review log for `task_id`."""
+        clean_task_id = _validate_positive_id(task_id, "task_id")
+        return self._repository.update_latest_review_feedback(clean_task_id, feedback)
+
     def record_mutated_task(
         self,
         *,

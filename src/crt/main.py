@@ -28,10 +28,14 @@ def build_application_window(
     review_service = ReviewService(repository=repository, scheduler=scheduler)
     task_service = TaskService(repository=repository, review_service=review_service)
     analytics_service = AnalyticsService(repository=repository)
+    timer_state_path = Path(repository.db_path).with_name("review_timer_state.json")
+    usage_stats_path = Path(repository.db_path).with_name("app_usage_stats.json")
     window = MainWindow(
         task_service=task_service,
         review_service=review_service,
         analytics_service=analytics_service,
+        timer_state_path=timer_state_path,
+        usage_stats_path=usage_stats_path,
     )
     return window, repository
 

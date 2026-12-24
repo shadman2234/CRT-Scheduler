@@ -453,3 +453,112 @@ def test_completed_task_removed_on_refresh_if_idle_until_due_date(review_env) ->
     finally:
         page.close()
         page.deleteLater()
+
+
+def test_close_while_timer_running_restores_paused_with_resume_button(review_env, tmp_path: Path) -> None:
+    repo, service, clock = review_env
+    concept = repo.create_concept(domain="DSA", topic="Trees", name="AVL", created_at=T0)
+    task = service.create_task(
+        concept_id=concept.id,
+        task_type=TaskType.SRC,
+        title="AVL rotations",
+        prompt="Trace LL and LR rotations.",
+        expected_minutes=10,
+        success_criteria="Height balance restored.",
+        created_at=T0,
+    )
+    state_file = tmp_path / "review_timer_state.json"
+
+    page1 = ReviewPage(
+        review_service=service,
+        now_provider=lambda: clock["now"],
+        enable_mutation=False,
+        timer_state_path=state_file,
+    )
+    try:
+        page1.start_button.click()
+        _tick(page1, 12)
+        assert page1.state == ReviewState.IN_PROGRESS
+        assert page1.elapsed_seconds == 12
+        assert page1.remaining_seconds == 588
+        page1.save_paused_timer_state()
+        assert page1.is_paused is True
+        assert not page1._timer.isActive()
+        assert state_file.is_file()
+    finally:
+        page1.close()
+        page1.deleteLater()
+
+    # Reopen a fresh ReviewPage against the same state file.
+    page2 = ReviewPage(
+        review_service=service,
+        now_provider=lambda: clock["now"],
+        enable_mutation=False,
+        timer_state_path=state_file,
+    )
+    try:
+        assert page2.state == ReviewState.IN_PROGRESS
+        assert page2.is_paused is True
+        assert not page2._timer.isActive()
+        assert page2.current_due_task is not None
+        assert page2.current_due_task.task.id == task.id
+        assert page2.elapsed_seconds == 12
+        assert page2.remaining_seconds == 588
+        assert page2.timer_label.text() == "09:48"
+        assert page2.start_button.text() == "Resume"
+        assert page2.start_button.isEnabled()
+        assert not page2.pause_resume_button.isEnabled()
+
+        # Clicking Resume in the Start button slot resumes the timer and clears the file.
+        page2.start_button.click()
+        assert page2.is_paused is False
+        assert page2._timer.isActive()
+        assert page2.start_button.text() == "Start Timer"
+        assert not page2.start_button.isEnabled()
+        assert page2.pause_resume_button.isEnabled()
+        assert not state_file.exists()
+
+        _tick(page2, 3)
+        assert page2.elapsed_seconds == 15
+        assert page2.remaining_seconds == 585
+    finally:
+        page2.close()
+        page2.deleteLater()
+
+
+def test_main_window_opens_review_only_when_paused(review_env, tmp_path: Path) -> None:
+    from crt.ui.main_window import MainWindow
+
+    repo, service, _clock = review_env
+    concept = repo.create_concept(domain="DSA", topic="Trees", name="AVL", created_at=T0)
+    service.create_task(
+        concept_id=concept.id,
+        task_type=TaskType.SRC,
+        title="AVL rotations",
+        prompt="Trace LL and LR rotations.",
+        expected_minutes=10,
+        success_criteria="Height balance restored.",
+        created_at=T0,
+    )
+    state_file = tmp_path / "review_timer_state.json"
+
+    # Without paused state, MainWindow opens on Dashboard.
+    win1 = MainWindow(review_service=service, timer_state_path=state_file)
+    try:
+        assert win1.current_page() is win1.dashboard_page
+        win1.navigate_to("Review")
+        win1.review_page.start_button.click()
+        _tick(win1.review_page, 5)
+        win1.close()
+    finally:
+        win1.deleteLater()
+
+    # Reopening with paused state lands directly on Review with Resume button.
+    win2 = MainWindow(review_service=service, timer_state_path=state_file)
+    try:
+        assert win2.current_page() is win2.review_page
+        assert win2.review_page.is_paused is True
+        assert win2.review_page.start_button.text() == "Resume"
+    finally:
+        win2.close()
+        win2.deleteLater()
